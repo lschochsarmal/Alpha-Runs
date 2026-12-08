@@ -7,11 +7,16 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans@5/400.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans@5/600.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans-condensed@5/500.css">
-<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.39.0/lib/msal-browser.min.js"></script>
+<meta name="robots" content="noindex">
 <!--
   ================================================================
-  SETUP — fill these in (see SETUP-GUIDE.md). Leave clientId empty
-  to preview the page with demo data.
+  HOW THIS PAGE GETS ITS DATA
+  - clientId empty (default): each person opens the run log Excel
+    file from their OneDrive-synced SharePoint folder. The file is
+    read in their browser only and never uploaded anywhere.
+  - clientId filled in (needs IT app registration): the page signs
+    people in with Microsoft and reads the workbook from SharePoint.
+  Add ?demo to the address to preview with demo data.
   ================================================================
 -->
 <script>
@@ -168,6 +173,7 @@ table.itab td{padding:3px 4px}
 .gate{max-width:460px;margin:12vh auto;background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:28px}
 .gate h1{margin-bottom:10px}
 .gate p{color:var(--ink-2)}
+.gate a,.source a{color:#2A62C9}
 .error{background:#FBE9E6;color:#7A2414;border-radius:6px;padding:10px 12px;font-size:13px;margin:12px 0}
 </style>
 </head>
@@ -175,6 +181,7 @@ table.itab td{padding:3px 4px}
 <div class="wrap" id="app"></div>
 
 <dialog id="admin"></dialog>
+<input type="file" id="filein" accept=".xlsx,.xlsm,.xls" hidden>
 
 <script>
 /* =========================  helpers  ========================= */
@@ -193,6 +200,8 @@ const shortName = n => { const m = /alpha\s*(\d+)/i.exec(n); return m ? "A" + m[
 function excelDate(v){
   if (v === "" || v == null) return null;
   if (typeof v === "number") { const d = new Date(1899, 11, 30); d.setDate(d.getDate() + Math.floor(v)); return d; }
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
+  if (iso) return new Date(+iso[1], iso[2] - 1, +iso[3]);
   const p = new Date(v); return isNaN(p) ? null : midnight(p);
 }
 function excelMinutes(v){
@@ -208,7 +217,7 @@ const toInputDate = d => d ? dkey(d) : "";
 
 /* =========================  state  ========================= */
 const S = {
-  demo: !CONFIG.clientId,
+  demo: new URLSearchParams(location.search).has("demo"),
   account: null,
   settings: { runHours: 2.5, firstStart: 390, admins: [], instruments: [] },
   headers: [], rows: [], runs: [], byDay: new Map(),
@@ -371,16 +380,20 @@ const label = c => c.row.get("sampleId") || c.row.get("fcc") || "cartridge";
 /* =========================  rendering  ========================= */
 function render(){
   const app = $("#app");
+  if (S.error && !S.rows.length && !CONFIG.clientId && !S.demo) { fileGate(S.error); return; }
   if (S.error && !S.rows.length) { app.innerHTML = gate(`<div class="error">${esc(S.error)}</div><button class="btn" onclick="location.reload()">Try again</button>`); return; }
-  const isAdmin = S.demo || (S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
+  const isAdmin = S.demo || (!!CONFIG.clientId && S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
+  const src = S.demo ? `<span class="source demo">Preview with demo data — <a href="${location.pathname}">open your run log instead</a></span>`
+    : S.fileName ? `<span class="source">From <b>${esc(S.fileName)}</b> · saved ${S.fileTime ? S.fileTime.toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit"}) : "…"}${S.handle ? " · updates automatically" : ""}</span>`
+    : `<span class="source">Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}</span>`;
   app.innerHTML = `
     <header>
       <h1>Alpha runs</h1>
-      <span class="source ${S.demo ? "demo" : ""}">${S.demo ? "Preview with demo data — not connected to your workbook yet"
-        : `Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}`}</span>
+      ${src}
       <span class="spacer"></span>
       <div class="search"><input id="q" type="search" placeholder="Find a sample, FCC ID or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
       ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
+      ${S.fileName ? `<button class="btn" id="chg">Change file</button>` : ""}
       ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
     </header>
@@ -512,6 +525,7 @@ function wire(isAdmin){
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.query = q.value.trim(); $("#side").innerHTML = side(); wireSide(); }, 200); };
   if (isAdmin) $("#adm").onclick = () => openAdmin();
   const out = $("#out"); if (out) out.onclick = () => msalApp.logoutRedirect({ account: S.account });
+  const chg = $("#chg"); if (chg) chg.onclick = pickFile;
 }
 function wireSide(){
   document.querySelectorAll("#side [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
@@ -696,6 +710,99 @@ function loadDemo(){
   buildRuns(); S.lastLoad = new Date();
 }
 
+/* =========================  synced-file mode (no IT setup)  ========================= */
+let XLSXready = null;
+const loadScript = src => new Promise((ok, bad) => { const t = document.createElement("script"); t.src = src; t.onload = ok; t.onerror = () => bad(new Error("Couldn't load " + src.split("/").slice(-1)[0] + ". Check your network or ad blocker, then reload.")); document.head.appendChild(t); });
+const loadXLSX = () => XLSXready ||= loadScript("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js");
+
+// remember the picked file between visits (Chrome / Edge)
+const idb = (mode, fn) => new Promise((ok, bad) => {
+  const o = indexedDB.open("alpha-runs", 1);
+  o.onupgradeneeded = () => o.result.createObjectStore("kv");
+  o.onerror = () => bad(o.error);
+  o.onsuccess = () => { const tx = o.result.transaction("kv", mode); const r = fn(tx.objectStore("kv")); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => bad(tx.error); };
+});
+const saveHandle = h => idb("readwrite", st => st.put(h, "file")).catch(() => {});
+const loadHandle = () => idb("readonly", st => st.get("file")).catch(() => null);
+
+async function readFile(file){
+  await loadXLSX();
+  const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+  const name = wb.SheetNames.find(n => n.trim().toLowerCase() === CONFIG.runSheet.toLowerCase())
+    || wb.SheetNames.find(n => n.trim().toLowerCase() !== CONFIG.settingsSheet.toLowerCase());
+  if (!name) throw new Error("That file has no worksheets.");
+  CONFIG.runSheet = name;
+  const sheet = wb.Sheets[name];
+  const values = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+  const text = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
+  const setName = wb.SheetNames.find(n => n.trim().toLowerCase() === CONFIG.settingsSheet.toLowerCase());
+  const settings = parseSettings(setName ? { values: XLSX.utils.sheet_to_json(wb.Sheets[setName], { header: 1, raw: true, defval: "" }) } : null);
+  ingest(values, text, settings);
+  S.fileName = file.name; S.fileTime = new Date(file.lastModified); S.fileMod = file.lastModified; S.error = null;
+}
+async function readHandle(h){
+  const f = await h.getFile();
+  await readFile(f); S.handle = h;
+}
+async function pickFile(){
+  try {
+    if (window.showOpenFilePicker) {
+      const [h] = await showOpenFilePicker({ types: [{ description: "Excel workbook", accept: {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx", ".xlsm"], "application/vnd.ms-excel": [".xls"] } }] });
+      await readHandle(h); await saveHandle(h);
+    } else {
+      const f = await new Promise(ok => { const i = $("#filein"); i.value = ""; i.onchange = () => ok(i.files[0]); i.click(); });
+      if (!f) return;
+      S.handle = null; await readFile(f);
+    }
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    S.error = e.message || String(e); S.rows = [];
+  }
+  render();
+}
+async function reconnect(h){
+  try {
+    if ((await h.requestPermission({ mode: "read" })) !== "granted") return;
+    await readHandle(h);
+  } catch (e) { S.error = e.name === "NotFoundError" ? `Couldn't find ${h.name} any more. It may have been moved or renamed — open it again.` : (e.message || String(e)); }
+  render();
+}
+function fileGate(error, handle){
+  $("#app").innerHTML = gate(`
+    ${error ? `<div class="error">${esc(error)}</div>` : ""}
+    <p>Open the Alpha run log from your synced SharePoint folder. It's read here in your browser only and isn't uploaded anywhere.</p>
+    ${handle ? `<button class="btn primary" id="rec">Open ${esc(handle.name)}</button> <button class="btn" id="pick">Choose a different file</button>`
+             : `<button class="btn primary" id="pick">Open run log</button>`}
+    <details style="margin-top:18px"><summary>First time here?</summary>
+      <ol style="padding-left:18px;margin:10px 0 0;color:var(--ink-2)">
+        <li>In SharePoint, go to the folder that holds the run log and click <b>Sync</b>. You need access to the file — view access is enough.</li>
+        <li>The folder appears in File Explorer under your company name. Right-click it and choose <b>Always keep on this device</b> so updates arrive straight away.</li>
+        <li>Click <b>Open run log</b> above and pick the Excel file from that folder. Chrome and Edge remember it for next time.</li>
+      </ol></details>
+    <p class="source" style="margin-top:16px"><a href="?demo">See a demo with sample data</a></p>`);
+  $("#pick").onclick = pickFile;
+  const r = $("#rec"); if (r) r.onclick = () => reconnect(handle);
+}
+// re-read when the synced file changes
+setInterval(async () => {
+  if (!S.handle || $("#admin").open) return;
+  try {
+    const f = await S.handle.getFile();
+    if (f.lastModified !== S.fileMod && document.activeElement?.id !== "q") { await readFile(f); render(); }
+  } catch {}
+}, 30e3);
+async function fileBoot(){
+  const h = await loadHandle();
+  if (h) {
+    try {
+      if ((await h.queryPermission({ mode: "read" })) === "granted") { await readHandle(h); render(); return; }
+    } catch (e) { return fileGate(e.name === "NotFoundError" ? `Couldn't find ${h.name} any more. It may have been moved or renamed. Open it again.` : (e.message || String(e)), h); }
+    return fileGate(null, h);
+  }
+  fileGate();
+}
+
 /* =========================  boot  ========================= */
 async function refresh(){
   try { await loadLive(); S.error = null; }
@@ -704,9 +811,12 @@ async function refresh(){
   }
   render();
 }
+setInterval(() => { if (S.rows.length && document.activeElement?.id !== "q" && !$("#admin").open) render(); }, 60e3); // keep "running now" current
 (async function boot(){
-  if (S.demo) { loadDemo(); render(); setInterval(render, 60e3); return; }
-  if (typeof msal === "undefined") { $("#app").innerHTML = gate(`<div class="error">The Microsoft sign-in library didn't load. Check your network or ad blocker, then reload.</div>`); return; }
+  if (S.demo) { loadDemo(); render(); return; }
+  if (!CONFIG.clientId) return fileBoot();
+  try { await loadScript("https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.39.0/lib/msal-browser.min.js"); }
+  catch (e) { $("#app").innerHTML = gate(`<div class="error">The Microsoft sign-in library didn't load. Check your network or ad blocker, then reload.</div>`); return; }
   try { await initAuth(); } catch (e) { $("#app").innerHTML = gate(`<div class="error">Sign-in failed: ${esc(e.message)}</div>`); return; }
   if (!S.account) {
     $("#app").innerHTML = gate(`<p>Sign in with your work Microsoft account to see the Alpha run calendar.</p><button class="btn primary" id="in">Sign in with Microsoft</button>`);
