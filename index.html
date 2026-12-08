@@ -127,6 +127,9 @@ aside .todaynotes h3{font-size:16px}
 .runbox .desc{font-size:13px;background:var(--paper);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
 .runbox dl.all{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px;margin:12px 0 0;max-height:46vh;overflow:auto}
 .runbox dl.all dt{color:var(--ink-3)} .runbox dl.all dd{margin:0;overflow-wrap:anywhere}
+.sheetrow{display:flex;gap:14px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule-2);padding:12px 0}
+.sheetrow .st{font-size:12px;color:var(--teal);margin-top:2px} .sheetrow .note{margin:2px 0 0}
+.sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
 .bay h2{margin:0;font:600 16px/1.2 var(--font)}
@@ -174,6 +177,8 @@ aside .todaynotes h3{font-size:16px}
 .tag{font:600 10px/1 var(--cond);color:#fff;background:var(--ic);border-radius:3px;padding:3px 4px;min-width:22px;text-align:center}
 .slots{display:flex;gap:3px}
 .slot{display:inline-block;width:12px;height:17px;border-radius:3px;border:1.5px solid color-mix(in srgb,var(--c) 62%,#1d3b40);background:#fff}
+.line.batch .slots{gap:2px} .line.batch .slot{width:9px}
+.bay h2 .kind{display:block;font:400 11px/1.3 var(--font);color:var(--ink-3);margin-top:3px}
 .cnt{font:500 11px/1 var(--cond);color:color-mix(in srgb,var(--ic) 70%,#5a6b6e);margin-left:auto}
 .key{display:flex;align-items:center;gap:5px}
 .key .slot{width:8px;height:12px;margin-left:6px}
@@ -276,7 +281,7 @@ const fmtDate = (d, o = {weekday:"short", day:"numeric", month:"short"}) => d.to
 const PALETTE = ["#1F6F75", "#3F9A80", "#4C78A8", "#7A6AA8", "#A0784A", "#5E7180"]; // Sarmal teal, sea green, slate blue, then extras
 // "Alpha 1", "alpha1", "AX 1" and "AX-1" are the same instrument
 const canon = n => { const t = String(n ?? "").trim(), m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(t); return m ? "AX-" + m[1] : t; };
-const shortName = n => { const m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(String(n).trim()); return m ? "A" + m[1] : String(n).slice(0, 4); };
+const shortName = n => { const t = String(n).trim(), m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(t), l = /^(?:lh|liquid\s*handler)[\s_-]*(\d*)$/i.exec(t); return m ? "A" + m[1] : l ? "LH" + (l[1] && l[1] !== "1" ? l[1] : "") : t.slice(0, 4); };
 
 function excelDate(v){
   if (v === "" || v == null) return null;
@@ -373,14 +378,20 @@ async function loadLive(){
 function parseSettings(sheet){
   const out = { runHours: 2.5, firstStart: 390, admins: [], instruments: [] };
   if (!sheet) return out;
-  const v = sheet.values; let inTable = false;
+  const v = sheet.values; let cols = null;
   for (const row of v) {
     const a = norm(row[0]);
     if (!a) { continue; }
-    if (a === "instrument") { inTable = true; continue; }
-    if (inTable) {
-      out.instruments.push({ name: canon(row[0]), cap: +row[1] || 4,
-        from: excelDate(row[2]), retired: excelDate(row[3]), color: String(row[4] || "").trim() || null });
+    if (a === "instrument") { cols = row.map(norm); continue; }
+    if (cols && String(row[0]).trim().length > 30) { cols = null; continue; }   // a sentence under the table, not an instrument
+    if (cols) {
+      // columns by name: Cartridges per day | Cartridges per run + Runs per day | In service from | Retired on | Colour
+      const g = (...keys) => { const i = cols.findIndex(c => keys.some(k => c.startsWith(k))); return i >= 0 ? row[i] : ""; };
+      const perRun = g("cartridgesperrun"), perDay = g("cartridgesperday"), runsPerDay = +g("runsperday") || null;
+      out.instruments.push({ name: canon(row[0]), cap: +(perRun || perDay || row[1]) || 4,
+        batch: perRun !== "" && perRun != null && (runsPerDay || 1) === 1,
+        from: excelDate(g("inservice") || (cols.length < 3 ? "" : "")), retired: excelDate(g("retired")),
+        color: String(g("colour", "color") || "").trim() || null });
     } else if (a.includes("firststart") || a.includes("usuallystart")) out.firstStart = excelMinutes(row[1]) ?? 390;
     else if (a.startsWith("runlength") || a.startsWith("runtime")) out.runHours = +row[1] || 2.5;
     else if (a.startsWith("admin")) out.admins = String(row[1] || "").split(/[;,\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -391,8 +402,23 @@ function parseSettings(sheet){
 const FIELDS = {
   date: ["date"], start: ["starttime","start"], operator: ["operator"], instrument: ["instrument"],
   fcc: ["fccid"], layout: ["fcclayout"], sampleId: ["sampleid"], sampleDesc: ["sampledescription"],
-  volume: ["volumeloaded"], qc: ["qcstatus"], version: ["instrumentrunversion"], notes: ["notes"]
+  volume: ["volumeloaded"], qc: ["qcstatus"], version: ["instrumentrunversion"], notes: ["notes"],
+  species: ["organism", "species", "samplespecies"], position: ["position"], runId: ["runid"], protocol: ["protocolprogram", "protocol"]
 };
+const isLH = name => /^(lh|liquid)/i.test(String(name || "").trim());
+function parseLogRows(values, text, offset = 0){
+  const hr = headerRow(values); if (hr < 0) return { rows: [], headers: [], ix: {} , hr };
+  const headers = values[hr].map(h => String(h ?? "").trim()), ix = colIndex(headers), rows = [];
+  for (let r = hr + 1; r < values.length; r++) {
+    const v = values[r], t = (text && text[r]) || v;
+    const date = excelDate(v[ix.date]); const inst = canon(v[ix.instrument]);
+    if (!date || !inst) continue;
+    rows.push({ r: offset + r, date, inst, start: ix.start >= 0 ? excelMinutes(v[ix.start]) : null,
+      get: k => ix[k] >= 0 ? String(t[ix[k]] ?? "") : "",
+      all: headers.map((h, i) => [h, String(t[i] ?? "")]).filter(([h, x]) => h && x) });
+  }
+  return { rows, headers, ix, hr };
+}
 function colIndex(headers){
   const n = headers.map(norm), idx = {};
   for (const [k, names] of Object.entries(FIELDS)) idx[k] = n.findIndex(h => names.includes(h));
@@ -410,25 +436,21 @@ function headerRow(values){
 function ingest(values, text, settings){
   const hr = headerRow(values);
   if (hr < 0) throw new Error(`Couldn't find the run table in "${CONFIG.runSheet}". It needs a header row with "Date" and "Instrument" columns.`);
-  S.headers = values[hr].map(h => String(h ?? "").trim());
-  S.headerRowIndex = hr;
-  const ix = colIndex(S.headers);
-  S.ix = ix;
-  S.rows = [];
-  for (let r = hr + 1; r < values.length; r++) {
-    const v = values[r], t = (text && text[r]) || v;
-    const date = excelDate(v[ix.date]); const inst = canon(v[ix.instrument]);
-    if (!date || !inst) continue;
-    S.rows.push({ r, date, inst, start: ix.start >= 0 ? excelMinutes(v[ix.start]) : null,
-      get: k => ix[k] >= 0 ? String(t[ix[k]] ?? "") : "",
-      all: S.headers.map((h, i) => [h, String(t[i] ?? "")]).filter(([h, x]) => h && x) });
-  }
-  // instruments: Settings sheet first, then the plan sheet's Machines table, then any names seen in the log
+  const main = parseLogRows(values, text);
+  S.headers = main.headers; S.headerRowIndex = hr; S.ix = main.ix;
+  S.rows = main.rows;
+  // liquid handler sheet: its runs, and its own Settings (cartridges per run, run time, first start)
+  const lh = S.lhData, lhSet = lh?.settings ? parseSettings({ values: lh.settings }) : null;
+  if (lh) S.rows.push(...parseLogRows(lh.values, lh.text, 5e5).rows);
+  // instruments: Settings sheet first, then the liquid handler's settings, the plan sheet's Machines table, then any names seen in the logs
   const insts = settings.instruments.slice();
+  for (const i of lhSet?.instruments || []) if (!insts.some(x => x.name === i.name))
+    insts.push({ ...i, runHours: lhSet.runHours, firstStart: lhSet.firstStart });
   for (const m of S.planData?.machines || []) if (!insts.some(i => i.name === m.name))
     insts.push({ name: m.name, cap: m.cap || 4, from: excelDate(m.from), retired: null, color: null });
   for (const row of S.rows) if (!insts.some(i => i.name.toLowerCase() === row.inst.toLowerCase()))
-    insts.push({ name: row.inst, cap: 4, from: null, retired: null, color: null });
+    insts.push(isLH(row.inst) ? { name: row.inst, cap: 6, batch: true, runHours: lhSet?.runHours, firstStart: lhSet?.firstStart, from: null, retired: null, color: null }
+                              : { name: row.inst, cap: 4, from: null, retired: null, color: null });
   insts.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   insts.forEach((i, n) => i.color = i.color || PALETTE[n % PALETTE.length]);
   settings.instruments = insts;
@@ -438,7 +460,9 @@ function ingest(values, text, settings){
 }
 const instOf = name => S.settings.instruments.find(i => i.name.toLowerCase() === canon(name).toLowerCase());
 const activeOn = (i, d) => (!i.from || d >= i.from) && (!i.retired || d < i.retired);
-const runMin = () => Math.round(S.settings.runHours * 60);
+// run length in minutes; the liquid handler can have its own (from its sheet's Settings)
+const runMin = name => Math.round(((name && instOf(name)?.runHours) || S.settings.runHours) * 60);
+const firstStartOf = i => (i && i.firstStart != null ? i.firstStart : S.settings.firstStart);
 
 /* Each row in the log is one cartridge = one 2.5 h run. Instruments run one cartridge at a time. */
 /* Planned cartridges from the plan sheet: only today and later, skipping any sample the
@@ -526,13 +550,19 @@ function buildRuns(){
   for (const list of S.byDay.values()) {
     const seen = {};
     for (const c of list) {
-      const p = seen[c.inst] || { n: 0, end: -1 };
-      const cap = instOf(c.inst)?.cap || 4;
+      const p = seen[c.inst] || { n: 0, end: -1, batchStart: null };
+      const inst = instOf(c.inst), cap = inst?.cap || 4, first = firstStartOf(inst);
       c.over = p.n >= cap;
       c.est = c.start == null;
-      if (c.est) c.start = p.end >= 0 ? Math.max(p.end, S.settings.firstStart) : S.settings.firstStart;
+      if (inst?.batch) {                        // one run a day: every cartridge shares the run's start
+        if (c.est) c.start = p.batchStart ?? first;
+        c.overlap = false;
+        seen[c.inst] = { n: p.n + 1, end: c.start + runMin(c.inst), batchStart: p.batchStart ?? c.start };
+        continue;
+      }
+      if (c.est) c.start = p.end >= 0 ? Math.max(p.end, first) : first;
       c.overlap = !c.est && c.start < p.end;
-      seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin()) : p.end };
+      seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin(c.inst)) : p.end };
     }
   }
 }
@@ -540,23 +570,27 @@ function status(c, now = new Date()){
   const today = midnight(now);
   if (c.planned) return "Planned";
   if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
-  const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin() * 6e4);
+  const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin(c.inst) * 6e4);
   return now < s ? "Scheduled" : now < e ? "Running" : "Completed";
 }
-const endMin = c => c.start == null ? null : c.start + runMin();
+const endMin = c => c.start == null ? null : c.start + runMin(c.inst);
 /* How many more cartridges can still run on this instrument on day d.
    The working day runs from the usual first start (6:30 AM) for as many back-to-back
    runs as the daily limit allows (4 × 2.5 h → done by 4:30 PM). Past days have none left;
    today only counts runs that can still start now and finish by the end of the day. */
-const dayEnd = i => S.settings.firstStart + i.cap * runMin();
+const dayEnd = i => i.batch ? firstStartOf(i) + 10 * 60 : firstStartOf(i) + i.cap * runMin(i.name);   // batch: a 10-hour working day
 function slotsLeft(i, d, cs, now = new Date()){
   const today = midnight(now);
   if (!activeOn(i, d) || d < today) return 0;
   const free = Math.max(0, i.cap - cs.length);
   if (+d > +today) return free;
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const busyUntil = Math.max(S.settings.firstStart, nowMin, ...cs.map(c => (c.start ?? 0) + runMin()));
-  return Math.min(free, Math.max(0, Math.floor((dayEnd(i) - busyUntil) / runMin())));
+  if (i.batch) {                 // cartridges can join today's run until it starts; with no run yet, one can still start if it finishes in the day
+    if (cs.length) return nowMin < cs[0].start ? free : 0;
+    return Math.max(nowMin, firstStartOf(i)) + runMin(i.name) <= dayEnd(i) ? free : 0;
+  }
+  const busyUntil = Math.max(firstStartOf(i), nowMin, ...cs.map(c => (c.start ?? 0) + runMin(c.inst)));
+  return Math.min(free, Math.max(0, Math.floor((dayEnd(i) - busyUntil) / runMin(i.name))));
 }
 function nextOpenDay(i, now = new Date()){
   for (let n = 0; n < 60; n++) {
@@ -587,7 +621,7 @@ function render(){
       <span class="spacer"></span>
       <div class="search"><input id="q" type="search" placeholder="Find a sample, organism or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
       ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
-      ${S.fileName && !S.viewer ? `<button class="btn" id="chg" title="Tracking sheet: ${esc(S.fileName)}">Change file</button><button class="btn" id="plan" title="${S.planData ? "Plan: " + esc(S.planData.fileName) + " (click to change)" : ""}">${S.planData ? "Plan sheet ✓" : S.planPending ? "Reconnect plan sheet" : "Add plan sheet"}</button><button class="btn primary" id="share">Share with team</button>` : ""}
+      ${S.fileName && !S.viewer ? `<button class="btn" id="sheets">${Object.values(S.ex).some(x => x.pending && !x.handle) ? "Sheets · needs OK" : `Sheets (${1 + !!S.planData + !!S.lhData})`}</button><button class="btn primary" id="share">Share with team</button>` : ""}
       ${S.viewer ? `<button class="btn ghost" id="asadmin" title="Admins: open the run log to update this dashboard">Admin</button>` : ""}
       ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
@@ -613,7 +647,8 @@ function bays(){
     let st;
     if (off && i.from && today < i.from) st = `Arrives <b>${fmtDate(i.from)}</b>`;
     else if (off) st = `Retired ${fmtDate(i.retired)}`;
-    else if (live) st = `<b>Running ${esc(label(live))}</b> · done ~${fmtTime(endMin(live) % 1440)}`;
+    else if (live) st = i.batch ? `<b>Running ${mine.filter(c => status(c, now) === "Running").length} cartridges</b> · done ~${fmtTime(endMin(live) % 1440)}`
+                               : `<b>Running ${esc(label(live))}</b> · done ~${fmtTime(endMin(live) % 1440)}`;
     else st = `Idle${next ? ` · next <b>${+next.date === +today ? "" : fmtDate(next.date) + " "}${next.start != null ? (next.est ? "~" : "") + fmtTime(next.start) : ""}</b>` : ""}`;
     const left = off ? 0 : slotsLeft(i, today, mine, now);
     if (!off) {
@@ -627,7 +662,7 @@ function bays(){
       return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
     return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
-      <h2>${esc(i.name)}</h2>
+      <h2>${esc(i.name)}${i.batch ? `<span class="kind">1 run/day · ${i.cap} at once</span>` : ""}</h2>
       <div class="cells" aria-label="Today: ${mine.length} of ${i.cap} cartridges">${cells}</div>
       <div class="state">${st}</div></div>`;
   }).join("") + stockCard() || `<div class="empty">No instruments yet. Add them in Admin.</div>`;
@@ -658,7 +693,7 @@ function calendar(){
         const s = status(c, now);
         return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
-      return `<div class="line" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
+      return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
     cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${noteMark(k)}</button>`;
@@ -754,11 +789,16 @@ function side(){
         ${g.cs.map(c => cartCard(c)).join("") || `<div class="empty">No cartridges.</div>`}`).join("")}`;
   }
   const live = S.runs.filter(c => status(c, now) === "Running");
-  const next = S.runs.filter(c => UPCOMING.includes(status(c, now))).slice(0, 10);
-  const recent = S.runs.filter(c => status(c, now) === "Completed").slice(-6).reverse();
-  const row = c => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${esc(label(c))}</span></div>`;
+  // liquid handler cartridges of one day are one run: list them as a single line
+  const group = list => { const out = [], seen = {};
+    for (const c of list) { const k = dkey(c.date) + "|" + c.inst;
+      if (instOf(c.inst)?.batch) { if (seen[k]) { seen[k].n++; continue; } seen[k] = { c, n: 1 }; out.push(seen[k]); } else out.push({ c, n: 1 }); }
+    return out; };
+  const next = group(S.runs.filter(c => UPCOMING.includes(status(c, now)))).slice(0, 10);
+  const recent = group(S.runs.filter(c => status(c, now) === "Completed").reverse()).slice(0, 6);
+  const row = ({ c, n }) => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${instOf(c.inst)?.batch ? `run of ${n} cartridge${n > 1 ? "s" : ""}` : esc(label(c))}</span></div>`;
   return `${todayNotes()}${live.length ? `<h3>Running now</h3>${live.map(c => cartCard(c)).join("")}<div style="height:14px"></div>` : ""}
-    <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled. Admins add cartridges from Admin › Schedule cartridges.</div>`}
+    <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled yet.</div>`}
     <h3 style="margin-top:18px">Recently completed</h3>${recent.map(row).join("") || `<div class="empty">No completed cartridges yet.</div>`}
     <p class="source" style="margin-top:16px">Click any day to see exactly what ran on it.</p>`;
 }
@@ -780,9 +820,8 @@ function wire(isAdmin){
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.query = q.value.trim(); $("#side").innerHTML = side(); wireSide(); }, 200); };
   if (isAdmin) $("#adm").onclick = () => openAdmin();
   const out = $("#out"); if (out) out.onclick = () => msalApp.logoutRedirect({ account: S.account });
-  const chg = $("#chg"); if (chg) chg.onclick = pickFile;
   const sh = $("#share"); if (sh) sh.onclick = openShare;
-  const pl = $("#plan"); if (pl) pl.onclick = () => S.planPending ? reconnectPlan() : pickPlan();
+  const shb = $("#sheets"); if (shb) shb.onclick = openSheets;
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
   const aa = $("#asadmin"); if (aa) aa.onclick = adminSwitch;
 }
@@ -1015,7 +1054,7 @@ async function readFile(file){
 function rebuild(){
   if (!S.src) return;
   ingest(S.src.values, S.src.text, parseSettings(S.src.settings ? { values: S.src.settings } : null));
-  S.payload = { ...S.src, plan: S.planData || null };
+  S.payload = { ...S.src, plan: S.planData || null, lh: S.lhData || null };
 }
 
 /* ---------- plan sheet (Sample Prioritization → "Alpha Run Weekly Plan") ---------- */
@@ -1073,36 +1112,78 @@ function parsePlan(wb, file){
   }
   return out;
 }
-async function readPlanFile(f){
-  await loadXLSX();
-  S.planData = parsePlan(XLSX.read(await f.arrayBuffer(), { type: "array" }), f);
-  S.planMod = f.lastModified; S.planPending = null;
+const EXTRA = {
+  plan: { label: "Plan sheet", parse: (wb, f) => parsePlan(wb, f), set: d => S.planData = d, get: () => S.planData },
+  lh:   { label: "Liquid handler sheet", parse: (wb, f) => parseLH(wb, f), set: d => S.lhData = d, get: () => S.lhData }
+};
+S.ex = { plan: {}, lh: {} };     // per sheet: handle, pending (needs a click to re-allow), mod
+function parseLH(wb, f){
+  const rows = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
+  const name = wb.SheetNames.find(n => !/settings|read ?me/i.test(n) && headerRow(rows(n)) >= 0);
+  if (!name) throw new Error(`Couldn't find the run table in ${f.name}. It needs "Date" and "Instrument" headers.`);
+  const values = rows(name), text = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: "" }), hr = headerRow(values);
+  const keep = []; for (let r = hr; r < values.length; r++) if (r === hr || values[r].some(v => v !== "" && v != null)) keep.push(r);
+  const setName = wb.SheetNames.find(n => /^settings$/i.test(n.trim()));
+  return { sheet: name, values: keep.map(r => values[r]), text: keep.map(r => text[r]), settings: setName ? rows(setName) : null, fileName: f.name, savedAt: f.lastModified };
 }
-async function readPlanHandle(h){ await readPlanFile(await h.getFile()); S.planHandle = h; }
-async function pickPlan(){
+async function readExtraFile(kind, f){
+  await loadXLSX();
+  EXTRA[kind].set(EXTRA[kind].parse(XLSX.read(await f.arrayBuffer(), { type: "array" }), f));
+  S.ex[kind].mod = f.lastModified; S.ex[kind].pending = null;
+}
+async function readExtraHandle(kind, h){ await readExtraFile(kind, await h.getFile()); S.ex[kind].handle = h; }
+async function pickExtra(kind){
   try {
     if (window.showOpenFilePicker) {
       const [h] = await showOpenFilePicker({ types: [{ description: "Excel workbook", accept: {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx", ".xlsm"], "application/vnd.ms-excel": [".xls"] } }] });
-      await readPlanHandle(h); await saveHandle(h, "plan");
+      await readExtraHandle(kind, h); await saveHandle(h, kind);
     } else {
       const f = await new Promise(ok => { const i = $("#planin"); i.value = ""; i.onchange = () => ok(i.files[0]); i.click(); });
-      if (!f) return; await readPlanFile(f);
+      if (!f) return; await readExtraFile(kind, f);
     }
     rebuild(); autoPublish();
-  } catch (e) { if (e.name !== "AbortError") alertBar("Plan sheet: " + (e.message || e)); }
-  render();
+  } catch (e) { if (e.name !== "AbortError") alertBar(EXTRA[kind].label + ": " + (e.message || e)); }
+  render(); if ($("#admin").open) openSheets();
 }
-async function reconnectPlan(){
-  const h = S.planPending; if (!h) return pickPlan();
-  try { if ((await h.requestPermission({ mode: "read" })) === "granted") { await readPlanHandle(h); rebuild(); autoPublish(); } }
-  catch (e) { alertBar("Plan sheet: " + (e.message || e)); }
-  render();
+async function reconnectExtra(kind){
+  const h = S.ex[kind].pending; if (!h) return pickExtra(kind);
+  try { if ((await h.requestPermission({ mode: "read" })) === "granted") { await readExtraHandle(kind, h); rebuild(); autoPublish(); } }
+  catch (e) { alertBar(EXTRA[kind].label + ": " + (e.message || e)); }
+  render(); if ($("#admin").open) openSheets();
 }
-async function tryPlanHandle(){
-  const h = await loadHandle("plan"); if (!h) return;
-  try { if ((await h.queryPermission({ mode: "read" })) === "granted") { await readPlanHandle(h); return; } } catch {}
-  S.planPending = h;
+async function removeExtra(kind){
+  EXTRA[kind].set(null); S.ex[kind] = {};
+  await idb("readwrite", st => st.delete(kind)).catch(() => {});
+  rebuild(); autoPublish(); render(); openSheets();
+}
+async function tryExtraHandles(request = false){
+  for (const kind of Object.keys(EXTRA)) {
+    const h = await loadHandle(kind); if (!h) continue;
+    try { if ((await h[request ? "requestPermission" : "queryPermission"]({ mode: "read" })) === "granted") { await readExtraHandle(kind, h); continue; } } catch {}
+    S.ex[kind].pending = h;
+  }
+}
+// the Sheets window: which workbooks feed the dashboard
+function openSheets(){
+  const dlg = $("#admin"), row = (title, desc, status, buttons) => `<div class="sheetrow"><div><b>${title}</b><div class="note">${desc}</div><div class="st">${status}</div></div><div class="btns">${buttons}</div></div>`;
+  const ex = kind => { const d = EXTRA[kind].get(), p = S.ex[kind].pending;
+    return d ? `✓ ${esc(d.fileName)} · last saved ${fmtWhen(new Date(d.savedAt))}` : p ? `Needs your OK to read ${esc(p.name)} again` : "Not added"; };
+  const exBtns = kind => { const d = EXTRA[kind].get(), p = S.ex[kind].pending;
+    return p && !d ? `<button class="btn primary" data-ex-re="${kind}">Allow</button><button class="btn" data-ex-pick="${kind}">Choose file</button>`
+      : `<button class="btn ${d ? "" : "primary"}" data-ex-pick="${kind}">${d ? "Change" : "Add"}</button>${d ? `<button class="linkish" data-ex-rm="${kind}">Remove</button>` : ""}`; };
+  dlg.innerHTML = `<div class="dlg"><h2>Sheets</h2>
+    <p class="note">The workbooks this dashboard reads from your synced SharePoint folder. Changes to any of them show up (and publish) automatically.</p>
+    ${row("Tracking sheet", "Instrument runs that happened or are booked (Master Tracking Sheet → On Instrument Runs).", `✓ ${esc(S.fileName || "")} · last saved ${fmtWhen(S.fileTime)}`, `<button class="btn" id="sh-track">Change</button>`)}
+    ${row("Plan sheet", "Planned runs, machines and cartridge stock (Sample Prioritization → Alpha Run Weekly Plan).", ex("plan"), exBtns("plan"))}
+    ${row("Liquid handler sheet", "Liquid handler runs: up to 6 cartridges in one run a day (Liquid_Handler_Runs.xlsx).", ex("lh"), exBtns("lh"))}
+    <div class="actions"><button class="btn primary" data-close>Done</button></div></div>`;
+  dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  $("#sh-track").onclick = () => { dlg.close(); pickFile(); };
+  dlg.querySelectorAll("[data-ex-pick]").forEach(b => b.onclick = () => pickExtra(b.dataset.exPick));
+  dlg.querySelectorAll("[data-ex-re]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.exRe));
+  dlg.querySelectorAll("[data-ex-rm]").forEach(b => b.onclick = () => removeExtra(b.dataset.exRm));
+  if (!dlg.open) dlg.showModal();
 }
 function alertBar(t){ S.notice = t; }
 
@@ -1158,10 +1239,10 @@ setInterval(async () => {
     const f = await S.handle.getFile(); S.checkedAt = Date.now();
     if (f.lastModified !== S.fileMod && document.activeElement?.id !== "q") { await readFile(f); render(); autoPublish(); }
   } catch {}
-  try {
-    if (!S.planHandle) return;
-    const p = await S.planHandle.getFile();
-    if (p.lastModified !== S.planMod && document.activeElement?.id !== "q") { await readPlanFile(p); rebuild(); render(); autoPublish(); }
+  for (const kind of Object.keys(EXTRA)) try {
+    const h = S.ex[kind].handle; if (!h) continue;
+    const p = await h.getFile();
+    if (p.lastModified !== S.ex[kind].mod && document.activeElement?.id !== "q") { await readExtraFile(kind, p); rebuild(); render(); autoPublish(); }
   } catch {}
 }, 30e3);
 async function fileBoot(){
@@ -1169,7 +1250,7 @@ async function fileBoot(){
   const k = /[#&]k=([A-Za-z0-9_-]{40,})/.exec(location.hash)?.[1];
   if (k) { store.set("key", k); history.replaceState(null, "", location.pathname + location.search); }
   // admins with the run log already open go straight to it (plan sheet too, if added)
-  await tryPlanHandle();
+  await tryExtraHandles();
   const h = await loadHandle();
   if (h) {
     try {
@@ -1307,7 +1388,7 @@ async function fetchPublished(){
 async function loadPublished(box){
   const p = JSON.parse(await decrypt(box, store.get("key")));
   CONFIG.runSheet = p.sheet || CONFIG.runSheet;
-  S.planData = p.plan || null; delete p.plan; S.src = p;
+  S.planData = p.plan || null; S.lhData = p.lh || null; delete p.plan; delete p.lh; S.src = p;
   rebuild();
   S.viewer = true; S.fileName = p.fileName; S.fileTime = new Date(p.savedAt); S.pubAt = box.publishedAt; S.error = null;
 }
@@ -1328,8 +1409,7 @@ function lockedGate(msgText){
 }
 async function adminSwitch(){
   const h = await loadHandle();
-  const ph = await loadHandle("plan");
-  if (ph) { try { if ((await ph.requestPermission({ mode: "read" })) === "granted") await readPlanHandle(ph); else S.planPending = ph; } catch {} }
+  await tryExtraHandles(true);
   if (h) { try { if ((await h.requestPermission({ mode: "read" })) === "granted") { await readHandle(h); clearInterval(viewerTimer); render(); return; } } catch {} }
   await pickFile();
 }
