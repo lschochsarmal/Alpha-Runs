@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alpha Runs</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans@5/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans@5/600.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-sans-condensed@5/500.css">
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.39.0/lib/msal-browser.min.js"></script>
+<!--
+  ================================================================
+  SETUP — fill these in (see SETUP-GUIDE.md). Leave clientId empty
+  to preview the page with demo data.
+  ================================================================
+-->
+<script>
+const CONFIG = {
+  clientId: "",              // Application (client) ID from Azure / Entra app registration
+  tenantId: "organizations", // Your Directory (tenant) ID, or "organizations"
+  workbookShareUrl: "",      // Share link to the Excel file (OneDrive/SharePoint)
+  runSheet: "Run Log",       // Worksheet with one row per cartridge
+  settingsSheet: "Settings", // Worksheet the Admin panel reads/writes (created if missing)
+  refreshMinutes: 5
+};
+</script>
+<style>
+:root{
+  --paper:#F3F5F4; --panel:#FFFFFF; --ink:#18222C; --ink-2:#4D5966; --ink-3:#8793A0;
+  --rule:#D9DFE3; --rule-2:#E9EDEF; --today:#FFF3C9; --running:#E8A317; --danger:#C2412D;
+  --past:#EEF0F1;
+  --font:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --cond:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 var(--font)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #2A62C9;outline-offset:2px}
+.wrap{max-width:1440px;margin:0 auto;padding:20px 24px 40px}
+
+/* Header */
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-bottom:18px}
+h1{font:600 22px/1 var(--font);margin:0;letter-spacing:-.01em}
+.source{font-size:12px;color:var(--ink-3)}
+.source.demo{color:#8A5A00;background:#FFF1CC;padding:3px 8px;border-radius:4px}
+.spacer{flex:1}
+.search{position:relative}
+.search input{width:260px;padding:8px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--panel)}
+.btn{border:1px solid var(--rule);background:var(--panel);padding:7px 12px;border-radius:6px}
+.btn:hover{border-color:var(--ink-3)}
+.btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.ghost{border-color:transparent;background:transparent}
+
+/* Bay strip — live state of every instrument */
+.bays{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-bottom:20px}
+.bay{background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:14px 16px;display:grid;grid-template-columns:1fr auto;gap:6px 12px;border-top:4px solid var(--c)}
+.bay.off{opacity:.55}
+.bay h2{margin:0;font:600 16px/1.2 var(--font)}
+.bay .state{font-size:12px;color:var(--ink-2);grid-column:1/-1}
+.bay .state b{color:var(--ink)}
+.cells{display:flex;gap:5px;align-self:center}
+.cell{width:16px;height:30px;border-radius:3px;border:1.5px solid var(--c);background:transparent}
+.cell.done,.slot.done{background:var(--c)}
+.cell.sched,.slot.sched{background:repeating-linear-gradient(135deg,var(--c) 0 2px,transparent 2px 5px)}
+.cell.live,.slot.live{background:var(--c);outline:2px solid var(--running);outline-offset:1px;animation:glow 2.4s ease-in-out infinite}
+.cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
+@keyframes glow{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){.cell.live,.slot.live{animation:none}}
+
+/* Layout */
+.main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
+@media (max-width:1050px){.main{grid-template-columns:1fr}}
+
+/* Calendar */
+.calbar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.calbar h3{font:600 20px/1 var(--font);margin:0 8px 0 4px;min-width:170px}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--ink-2);margin-left:auto;flex-wrap:wrap}
+.legend label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.legend .sw{width:10px;height:14px;border-radius:2px;background:var(--c)}
+.legend .sw.hollow{background:transparent;border:1.5px solid var(--ink-3)}
+.legend input{margin:0}
+.cal{background:var(--panel);border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.dow,.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.dow div{padding:8px 10px;font-size:12px;color:var(--ink-2);border-bottom:1px solid var(--rule)}
+.day{min-height:112px;border-right:1px solid var(--rule-2);border-bottom:1px solid var(--rule-2);padding:6px 8px 8px;text-align:left;background:none;border-top:0;border-left:0;display:flex;flex-direction:column;gap:4px}
+.grid .day:nth-child(7n){border-right:0}
+.day:hover{background:#F7F9FA}
+.day.past{background:var(--past)}
+.day.past:hover{background:#E8EBED}
+.day.out .num{color:#B8C0C8}
+.day.today{background:var(--today)}
+.day.sel{box-shadow:inset 0 0 0 2px var(--ink)}
+.num{font:500 15px/1 var(--cond);color:var(--ink-2)}
+.day.today .num{color:var(--ink);font-weight:600}
+.line{display:flex;align-items:center;gap:6px;font-size:11px}
+.tag{font:500 11px/1 var(--cond);color:var(--c);min-width:20px}
+.slots{display:flex;gap:3px}
+.slot{display:inline-block;width:10px;height:15px;border-radius:2px;border:1.5px solid var(--c)}
+.cnt{font:500 11px/1 var(--cond);color:var(--ink-3);margin-left:auto}
+.key{display:flex;align-items:center;gap:5px}
+.key .slot{width:8px;height:12px;margin-left:6px}
+.ihead{font:600 13px/1.2 var(--font);margin:16px 0 0;padding-top:10px;border-top:3px solid var(--c);color:var(--c);display:flex;justify-content:space-between}
+.ihead span{color:var(--ink-3);font-weight:400}
+.run-h .time{font-weight:600}
+.samp{font-weight:600;margin-top:4px}
+.samp span{font-weight:400;color:var(--ink-3)}
+.mini{display:grid;grid-template-columns:90px 70px 28px 1fr;gap:6px;padding:7px 0;border-top:1px solid var(--rule-2);font-size:13px;align-items:baseline}
+.mini .id{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.offline{font-size:11px;color:var(--ink-3)}
+@media (max-width:700px){
+  .wrap{padding:14px 12px 32px}
+  .search input{width:100%}
+  .search{flex:1}
+  .day{min-height:84px;padding:4px;overflow:hidden}
+  .tag,.cnt{display:none}
+  .slot{width:5px;height:10px;border-width:1px}
+  .slots{gap:1px}
+  .num{font-size:13px}
+  .dow div{padding:6px 4px}
+}
+
+/* Side panel */
+aside{background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto}
+aside h3{font:600 16px/1.3 var(--font);margin:0 0 2px}
+aside .sub{font-size:12px;color:var(--ink-3);margin-bottom:14px}
+.run{border-top:1px solid var(--rule-2);padding:12px 0}
+.run:first-of-type{border-top:0}
+.run-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.run-h strong{font-weight:600}
+.pill{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--rule-2);color:var(--ink-2)}
+.pill.Running{background:var(--running);color:#2B1D00}
+.pill.Scheduled{background:#E2EBFA;color:#1D3E78}
+.pill.Over{background:var(--danger);color:#fff}
+.meta{font-size:12px;color:var(--ink-2);margin:4px 0 8px}
+table.carts{width:100%;border-collapse:collapse;font-size:12px}
+table.carts th{text-align:left;font-weight:600;color:var(--ink-2);border-bottom:1px solid var(--rule);padding:3px 4px}
+table.carts td{border-bottom:1px solid var(--rule-2);padding:4px;vertical-align:top}
+details{font-size:12px;margin-top:6px;color:var(--ink-2)}
+details dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 0}
+details dt{color:var(--ink-3)}
+details dd{margin:0}
+.empty{color:var(--ink-3);font-size:13px;padding:8px 0}
+.linkish{background:none;border:0;padding:0;color:#2A62C9;text-decoration:underline}
+
+/* Admin drawer */
+dialog{border:0;border-radius:10px;padding:0;width:min(760px,96vw);box-shadow:0 20px 60px rgba(20,30,40,.3)}
+dialog::backdrop{background:rgba(24,34,44,.45)}
+.dlg{padding:22px 24px}
+.dlg h2{margin:0 0 4px;font:600 19px/1.2 var(--font)}
+.dlg h4{margin:22px 0 8px;font:600 14px/1.2 var(--font)}
+.dlg p.note{font-size:12px;color:var(--ink-2);margin:0 0 10px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--rule);margin:14px 0 4px}
+.tabs button{border:0;background:none;padding:8px 12px;border-bottom:2px solid transparent;color:var(--ink-2)}
+.tabs button[aria-selected=true]{border-color:var(--ink);color:var(--ink);font-weight:600}
+.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ink-2)}
+.form input,.form select,.form textarea,.itab input{border:1px solid var(--rule);border-radius:5px;padding:6px 8px;background:#fff;width:100%}
+.form .wide{grid-column:1/-1}
+table.itab{width:100%;border-collapse:collapse;font-size:13px}
+table.itab th{text-align:left;font-size:12px;color:var(--ink-2);font-weight:600;padding:4px}
+table.itab td{padding:3px 4px}
+.actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px;align-items:center}
+.msg{font-size:12px;margin-right:auto}
+.msg.err{color:var(--danger)} .msg.ok{color:#227A4B}
+
+/* Sign-in gate */
+.gate{max-width:460px;margin:12vh auto;background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:28px}
+.gate h1{margin-bottom:10px}
+.gate p{color:var(--ink-2)}
+.error{background:#FBE9E6;color:#7A2414;border-radius:6px;padding:10px 12px;font-size:13px;margin:12px 0}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<dialog id="admin"></dialog>
+
+<script>
+/* =========================  helpers  ========================= */
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const norm = s => String(s ?? "").toLowerCase().replace(/[^a-z0-9.]/g, "");
+const DAY = 864e5;
+const midnight = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dkey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const fmtTime = m => m == null ? "time not set" : new Date(2000,0,1,0,m).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+const fmtDate = (d, o = {weekday:"short", day:"numeric", month:"short"}) => d.toLocaleDateString([], o);
+const PALETTE = ["#2A62C9", "#C97A12", "#23895A", "#8A4FBF", "#C2412D", "#13808F"];
+const shortName = n => { const m = /alpha\s*(\d+)/i.exec(n); return m ? "A" + m[1] : String(n).slice(0, 3); };
+
+function excelDate(v){
+  if (v === "" || v == null) return null;
+  if (typeof v === "number") { const d = new Date(1899, 11, 30); d.setDate(d.getDate() + Math.floor(v)); return d; }
+  const p = new Date(v); return isNaN(p) ? null : midnight(p);
+}
+function excelMinutes(v){
+  if (v === "" || v == null) return null;
+  if (typeof v === "number") return Math.round((v % 1) * 1440) % 1440;
+  const m = /(\d{1,2})[:.](\d{2})\s*(am|pm)?/i.exec(String(v));
+  if (!m) return null;
+  let h = +m[1]; const ap = (m[3] || "").toLowerCase();
+  if (ap === "pm" && h < 12) h += 12; if (ap === "am" && h === 12) h = 0;
+  return h * 60 + +m[2];
+}
+const toInputDate = d => d ? dkey(d) : "";
+
+/* =========================  state  ========================= */
+const S = {
+  demo: !CONFIG.clientId,
+  account: null,
+  settings: { runHours: 2.5, firstStart: 390, admins: [], instruments: [] },
+  headers: [], rows: [], runs: [], byDay: new Map(),
+  month: midnight(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
+  selected: null, query: "", hidden: new Set(),
+  lastLoad: null, error: null, base: null, webUrl: null
+};
+
+/* =========================  Microsoft sign-in + Graph  ========================= */
+const READ = ["User.Read", "Files.Read.All"];
+const WRITE = ["User.Read", "Files.ReadWrite.All"];
+let msalApp = null;
+
+async function initAuth(){
+  msalApp = new msal.PublicClientApplication({
+    auth: { clientId: CONFIG.clientId, authority: `https://login.microsoftonline.com/${CONFIG.tenantId}`,
+            redirectUri: location.origin + location.pathname },
+    cache: { cacheLocation: "localStorage" }
+  });
+  if (msalApp.initialize) await msalApp.initialize();
+  const r = await msalApp.handleRedirectPromise();
+  S.account = r?.account || msalApp.getAllAccounts()[0] || null;
+}
+async function token(scopes){
+  try { return (await msalApp.acquireTokenSilent({ scopes, account: S.account })).accessToken; }
+  catch (e) {
+    if (scopes === WRITE) return (await msalApp.acquireTokenPopup({ scopes, account: S.account })).accessToken;
+    await msalApp.acquireTokenRedirect({ scopes, account: S.account });
+  }
+}
+async function graph(path, { method = "GET", body, write = false } = {}){
+  const t = await token(write ? WRITE : READ);
+  const res = await fetch("https://graph.microsoft.com/v1.0" + path, {
+    method, headers: { Authorization: "Bearer " + t, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (!res.ok) {
+    let msg = res.status + " " + res.statusText;
+    try { msg = (await res.json()).error.message || msg; } catch {}
+    const err = new Error(msg); err.status = res.status; throw err;
+  }
+  return res.status === 204 ? null : res.json();
+}
+const ws = name => `${S.base}/worksheets('${encodeURIComponent(name.replace(/'/g, "''"))}')`;
+
+async function locateWorkbook(){
+  if (S.base) return;
+  const enc = "u!" + btoa(unescape(encodeURIComponent(CONFIG.workbookShareUrl))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
+  const item = await graph(`/shares/${enc}/driveItem?$select=id,name,webUrl,parentReference`);
+  S.base = `/drives/${item.parentReference.driveId}/items/${item.id}/workbook`;
+  S.webUrl = item.webUrl;
+}
+async function readSheet(name){
+  try { return await graph(`${ws(name)}/usedRange(valuesOnly=true)?$select=address,values,text`); }
+  catch (e) { if (e.status === 404) return null; throw e; }
+}
+
+async function loadLive(){
+  await locateWorkbook();
+  let log = await readSheet(CONFIG.runSheet);
+  if (!log) {
+    const list = await graph(`${S.base}/worksheets?$select=name`);
+    const first = list.value.find(w => w.name !== CONFIG.settingsSheet);
+    if (!first) throw new Error(`No worksheet named "${CONFIG.runSheet}" in the workbook.`);
+    CONFIG.runSheet = first.name; log = await readSheet(first.name);
+  }
+  S.logAddress = log.address;
+  ingest(log.values, log.text, parseSettings(await readSheet(CONFIG.settingsSheet)));
+}
+
+/* =========================  data model  ========================= */
+function parseSettings(sheet){
+  const out = { runHours: 2.5, firstStart: 390, admins: [], instruments: [] };
+  if (!sheet) return out;
+  const v = sheet.values; let inTable = false;
+  for (const row of v) {
+    const a = norm(row[0]);
+    if (!a) { continue; }
+    if (a === "instrument") { inTable = true; continue; }
+    if (inTable) {
+      out.instruments.push({ name: String(row[0]).trim(), cap: +row[1] || 4,
+        from: excelDate(row[2]), retired: excelDate(row[3]), color: String(row[4] || "").trim() || null });
+    } else if (a.includes("firststart") || a.includes("usuallystart")) out.firstStart = excelMinutes(row[1]) ?? 390;
+    else if (a.startsWith("runlength") || a.startsWith("runtime")) out.runHours = +row[1] || 2.5;
+    else if (a.startsWith("admin")) out.admins = String(row[1] || "").split(/[;,\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  }
+  return out;
+}
+
+const FIELDS = {
+  date: ["date"], start: ["starttime","start"], operator: ["operator"], instrument: ["instrument"],
+  fcc: ["fccid"], layout: ["fcclayout"], sampleId: ["sampleid"], sampleDesc: ["sampledescription"],
+  volume: ["volumeloaded"], qc: ["qcstatus"], version: ["instrumentrunversion"], notes: ["notes"]
+};
+function colIndex(headers){
+  const n = headers.map(norm), idx = {};
+  for (const [k, names] of Object.entries(FIELDS)) idx[k] = n.findIndex(h => names.includes(h));
+  return idx;
+}
+
+function ingest(values, text, settings){
+  S.headers = (values[0] || []).map(h => String(h).trim());
+  const ix = colIndex(S.headers);
+  if (ix.date < 0 || ix.instrument < 0) throw new Error(`The "${CONFIG.runSheet}" sheet needs "Date" and "Instrument" columns in row 1.`);
+  S.ix = ix;
+  S.rows = [];
+  for (let r = 1; r < values.length; r++) {
+    const v = values[r], t = (text && text[r]) || v;
+    const date = excelDate(v[ix.date]); const inst = String(v[ix.instrument] ?? "").trim();
+    if (!date || !inst) continue;
+    S.rows.push({ r, date, inst, start: ix.start >= 0 ? excelMinutes(v[ix.start]) : null,
+      get: k => ix[k] >= 0 ? String(t[ix[k]] ?? "") : "",
+      all: S.headers.map((h, i) => [h, String(t[i] ?? "")]).filter(([h, x]) => h && x) });
+  }
+  // instruments: settings first, then any names seen in the log
+  const insts = settings.instruments.slice();
+  for (const row of S.rows) if (!insts.some(i => i.name.toLowerCase() === row.inst.toLowerCase()))
+    insts.push({ name: row.inst, cap: 4, from: null, retired: null, color: null });
+  insts.forEach((i, n) => i.color = i.color || PALETTE[n % PALETTE.length]);
+  settings.instruments = insts;
+  S.settings = settings;
+  buildRuns();
+  S.lastLoad = new Date();
+}
+const instOf = name => S.settings.instruments.find(i => i.name.toLowerCase() === String(name).toLowerCase());
+const activeOn = (i, d) => (!i.from || d >= i.from) && (!i.retired || d < i.retired);
+const runMin = () => Math.round(S.settings.runHours * 60);
+
+/* Each row in the log is one cartridge = one 2.5 h run. Instruments run one cartridge at a time. */
+function buildRuns(){
+  S.runs = S.rows.map(r => ({ date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: r }));
+  S.runs.sort((a, b) => a.date - b.date || (a.start ?? 1e4) - (b.start ?? 1e4) || a.row.r - b.row.r);
+  S.byDay = new Map();
+  for (const c of S.runs) { const k = dkey(c.date); if (!S.byDay.has(k)) S.byDay.set(k, []); S.byDay.get(k).push(c); }
+  for (const list of S.byDay.values()) {
+    const seen = {};
+    for (const c of list) {
+      const p = seen[c.inst] || { n: 0, end: -1 };
+      const cap = instOf(c.inst)?.cap || 4;
+      c.over = p.n >= cap;
+      c.est = c.start == null;
+      if (c.est) c.start = p.end >= 0 ? Math.max(p.end, S.settings.firstStart) : S.settings.firstStart;
+      c.overlap = !c.est && c.start < p.end;
+      seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin()) : p.end };
+    }
+  }
+}
+function status(c, now = new Date()){
+  const today = midnight(now);
+  if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
+  const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin() * 6e4);
+  return now < s ? "Scheduled" : now < e ? "Running" : "Completed";
+}
+const endMin = c => c.start == null ? null : c.start + runMin();
+const span = c => c.start == null ? "time not set" : `${c.est ? "~" : ""}${fmtTime(c.start)}–${fmtTime(endMin(c) % 1440)}`;
+const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : "sched";
+const label = c => c.row.get("sampleId") || c.row.get("fcc") || "cartridge";
+
+/* =========================  rendering  ========================= */
+function render(){
+  const app = $("#app");
+  if (S.error && !S.rows.length) { app.innerHTML = gate(`<div class="error">${esc(S.error)}</div><button class="btn" onclick="location.reload()">Try again</button>`); return; }
+  const isAdmin = S.demo || (S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
+  app.innerHTML = `
+    <header>
+      <h1>Alpha runs</h1>
+      <span class="source ${S.demo ? "demo" : ""}">${S.demo ? "Preview with demo data — not connected to your workbook yet"
+        : `Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}`}</span>
+      <span class="spacer"></span>
+      <div class="search"><input id="q" type="search" placeholder="Find a sample, FCC ID or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
+      ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
+      ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
+      ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
+    </header>
+    <section class="bays" aria-label="Instrument status today">${bays()}</section>
+    <div class="main">
+      <section>${calendar()}</section>
+      <aside id="side" aria-live="polite">${side()}</aside>
+    </div>`;
+  wire(isAdmin);
+}
+
+function bays(){
+  const now = new Date(), today = midnight(now), todays = S.byDay.get(dkey(today)) || [];
+  return S.settings.instruments.filter(i => !i.retired || i.retired > addDays(today, -30)).map(i => {
+    const off = !activeOn(i, today);
+    const mine = todays.filter(c => c.inst === i.name);
+    const live = mine.find(c => status(c, now) === "Running");
+    const next = S.runs.find(c => c.inst === i.name && ["Scheduled", "Today"].includes(status(c, now)));
+    const done = mine.filter(c => status(c, now) === "Completed").length;
+    let st;
+    if (off && i.from && today < i.from) st = `Arrives <b>${fmtDate(i.from)}</b>`;
+    else if (off) st = `Retired ${fmtDate(i.retired)}`;
+    else if (live) st = `<b>Running ${esc(label(live))}</b> · done ~${fmtTime(endMin(live) % 1440)}`;
+    else st = `Idle${next ? ` · next <b>${+next.date === +today ? "" : fmtDate(next.date) + " "}${next.start != null ? (next.est ? "~" : "") + fmtTime(next.start) : ""}</b>` : ""}`;
+    if (!off) st += `<br>Today: ${mine.length ? `${done} of ${mine.length} done` : "nothing scheduled"} · ${Math.max(0, i.cap - mine.length)} slot${i.cap - mine.length === 1 ? "" : "s"} free`;
+    if (!off && i.retired) st += ` · leaving ${fmtDate(i.retired)}`;
+    const cells = Array.from({ length: Math.max(i.cap, mine.length) }, (_, n) => {
+      const c = mine[n]; if (!c) return `<span class="cell"></span>`;
+      const s = status(c, now);
+      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" title="${esc(label(c))} · ${span(c)} · ${s}"></span>`;
+    }).join("");
+    return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
+      <h2>${esc(i.name)}</h2>
+      <div class="cells" aria-label="Today: ${mine.length} of ${i.cap} cartridges">${cells}</div>
+      <div class="state">${st}</div></div>`;
+  }).join("") || `<div class="empty">No instruments yet. Add them in Admin.</div>`;
+}
+
+function calendar(){
+  const m = S.month, today = midnight(new Date()), now = new Date();
+  const start = addDays(m, -((m.getDay() + 6) % 7));
+  const last = new Date(m.getFullYear(), m.getMonth() + 1, 0);
+  const weeks = Math.ceil(((last - start) / DAY + 1) / 7);
+  let cells = "";
+  for (let n = 0; n < weeks * 7; n++) {
+    const d = addDays(start, n), k = dkey(d), carts = (S.byDay.get(k) || []).filter(c => !S.hidden.has(c.inst));
+    const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel"].filter(Boolean).join(" ");
+    const lines = S.settings.instruments.filter(i => !S.hidden.has(i.name)).map(i => {
+      const cs = carts.filter(c => c.inst === i.name);
+      if (!cs.length) return "";
+      const slots = Array.from({ length: Math.max(i.cap, cs.length) }, (_, x) => {
+        const c = cs[x]; if (!c) return `<span class="slot"></span>`;
+        const s = status(c, now);
+        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" title="${esc(label(c))} · ${span(c)} · ${s}"></span>`;
+      }).join("");
+      return `<div class="line" style="--c:${i.color}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
+    }).join("");
+    const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
+    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}</button>`;
+  }
+  const monthCarts = S.runs.filter(c => c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear()).length;
+  return `
+    <div class="calbar">
+      <button class="btn" id="prev" aria-label="Previous month">‹</button>
+      <button class="btn" id="next" aria-label="Next month">›</button>
+      <h3>${m.toLocaleDateString([], { month: "long", year: "numeric" })}</h3>
+      <button class="btn" id="tod">Today</button>
+      <span class="source">${monthCarts} cartridges this month</span>
+      <div class="legend">
+        ${S.settings.instruments.map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot" style="--c:var(--ink-3)"></span>free · ~ = estimated time</span>
+      </div>
+    </div>
+    <div class="cal"><div class="dow">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => `<div>${d}</div>`).join("")}</div>
+    <div class="grid">${cells}</div></div>`;
+}
+
+function cartCard(c, { highlight, showDate } = {}){
+  const st = status(c), i = instOf(c.inst), x = c.row;
+  const hit = highlight && x.all.some(([, v]) => v.toLowerCase().includes(highlight));
+  const bits = [x.get("fcc") && "FCC " + esc(x.get("fcc")), x.get("operator") && esc(x.get("operator")),
+    x.get("version") && "run version " + esc(x.get("version")), x.get("volume") && esc(x.get("volume")),
+    x.get("qc") && "QC " + esc(x.get("qc"))].filter(Boolean).join(" · ");
+  return `<div class="run" ${hit ? 'style="background:#FFF8DD;margin:0 -8px;padding-left:8px;padding-right:8px"' : ""}>
+    ${showDate ? `<button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date, {weekday:"short", day:"numeric", month:"short", year:"numeric"})}</button>` : ""}
+    <div class="run-h"><span class="time">${span(c)}</span><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong>
+      <span class="pill ${st}">${st}</span>${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
+    <div class="samp">${esc(x.get("sampleId") || "—")}${x.get("sampleDesc") ? ` <span>${esc(x.get("sampleDesc"))}</span>` : ""}</div>
+    ${bits ? `<div class="meta">${bits}</div>` : ""}
+    <details><summary>All details (lots, layout, notes)</summary><dl>${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
+  </div>`;
+}
+
+function side(){
+  const now = new Date();
+  if (S.query) {
+    const q = S.query.toLowerCase();
+    const hits = S.runs.filter(c => c.row.all.some(([, v]) => v.toLowerCase().includes(q))).reverse();
+    return `<h3>Results for “${esc(S.query)}”</h3><div class="sub">${hits.length} cartridge${hits.length === 1 ? "" : "s"} found, newest first</div>
+      ${hits.slice(0, 60).map(c => cartCard(c, { highlight: q, showDate: true })).join("") || `<div class="empty">Nothing matches. Check the spelling, or search part of the ID.</div>`}`;
+  }
+  if (S.selected) {
+    const d = new Date(S.selected + "T00:00"), carts = S.byDay.get(S.selected) || [];
+    const groups = S.settings.instruments.map(i => ({ i, cs: carts.filter(c => c.inst === i.name), on: activeOn(i, d) })).filter(g => g.cs.length || g.on);
+    return `<h3>${fmtDate(d, {weekday:"long", day:"numeric", month:"long", year:"numeric"})}</h3>
+      <div class="sub">${carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""} run or scheduled` : "Nothing run or scheduled"} · <button class="linkish" id="back">Back to overview</button></div>
+      ${groups.map(g => `<h4 class="ihead" style="--c:${g.i.color}">${esc(g.i.name)} <span>${g.on ? `${g.cs.length} of ${g.i.cap}` : "not in service"}</span></h4>
+        ${g.cs.map(c => cartCard(c)).join("") || `<div class="empty">No cartridges.</div>`}`).join("")}`;
+  }
+  const live = S.runs.filter(c => status(c, now) === "Running");
+  const next = S.runs.filter(c => ["Scheduled", "Today"].includes(status(c, now))).slice(0, 8);
+  const recent = S.runs.filter(c => status(c, now) === "Completed").slice(-6).reverse();
+  const row = c => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${esc(label(c))}</span></div>`;
+  return `${live.length ? `<h3>Running now</h3>${live.map(c => cartCard(c)).join("")}<div style="height:14px"></div>` : ""}
+    <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled. Admins add cartridges from Admin › Schedule cartridges.</div>`}
+    <h3 style="margin-top:18px">Recently completed</h3>${recent.map(row).join("") || `<div class="empty">No completed cartridges yet.</div>`}
+    <p class="source" style="margin-top:16px">Click any day to see exactly what ran on it.</p>`;
+}
+
+function jumpTo(k){ const d = new Date(k + "T00:00"); S.month = new Date(d.getFullYear(), d.getMonth(), 1); S.selected = k; S.query = ""; render(); }
+function wire(isAdmin){
+  $("#prev").onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() - 1, 1); render(); };
+  $("#next").onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + 1, 1); render(); };
+  $("#tod").onclick = () => jumpTo(dkey(new Date()));
+  document.querySelectorAll(".day").forEach(b => b.onclick = () => { S.selected = b.dataset.day; S.query = ""; render(); });
+  document.querySelectorAll("[data-inst]").forEach(c => c.onchange = () => { c.checked ? S.hidden.delete(c.dataset.inst) : S.hidden.add(c.dataset.inst); render(); });
+  wireSide();
+  let t; const q = $("#q");
+  q.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.query = q.value.trim(); $("#side").innerHTML = side(); wireSide(); }, 200); };
+  if (isAdmin) $("#adm").onclick = () => openAdmin();
+  const out = $("#out"); if (out) out.onclick = () => msalApp.logoutRedirect({ account: S.account });
+}
+function wireSide(){
+  document.querySelectorAll("#side [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
+  const back = $("#back"); if (back) back.onclick = () => { S.selected = null; render(); };
+}
+
+const gate = inner => `<div class="gate"><h1>Alpha runs</h1>${inner}</div>`;
+
+/* =========================  admin  ========================= */
+function openAdmin(tab = "params"){
+  const dlg = $("#admin"), s = S.settings;
+  dlg.innerHTML = `<div class="dlg">
+    <h2>Admin</h2>
+    <p class="note">${S.demo ? "Demo mode: changes stay in this browser tab only." : `Changes are saved straight to the workbook. Only people with edit access to the file can save.`}</p>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="params" aria-selected="${tab === "params"}">Instruments &amp; settings</button>
+      <button role="tab" data-tab="sched" aria-selected="${tab === "sched"}">Schedule cartridges</button>
+    </div>
+    <div id="tab-params" ${tab !== "params" ? "hidden" : ""}>
+      <h4>Instruments</h4>
+      <p class="note">Leave “In service from” blank if it is already running. Set “Retired on” when an instrument leaves — its history stays visible.</p>
+      <table class="itab"><thead><tr><th>Name</th><th>Cartridges per day</th><th>In service from</th><th>Retired on</th><th>Colour</th><th></th></tr></thead>
+      <tbody id="irows">${s.instruments.map(instRow).join("")}</tbody></table>
+      <button class="btn" id="addi" style="margin-top:8px">Add instrument</button>
+      <h4>General</h4>
+      <div class="form">
+        <label>Run time per cartridge (hours)<input id="rh" type="number" step="0.25" min="0.25" value="${s.runHours}"></label>
+        <label>First cartridge usually starts<input id="fs" type="time" value="${hhmm(s.firstStart)}"></label>
+        <label class="wide">Admins (emails, separated by ;) — these people see the Admin button<input id="ad" value="${esc(s.admins.join("; "))}"></label>
+      </div>
+      <div class="actions"><span class="msg" id="m1"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="savep">Save settings</button></div>
+    </div>
+    <div id="tab-sched" ${tab !== "sched" ? "hidden" : ""}>
+      <p class="note" style="margin-top:12px">Adds one row per cartridge to “${esc(CONFIG.runSheet)}”. Cartridges run one after another, ${s.runHours} h each, starting at the first start time (normally ${fmtTime(s.firstStart)}). Lots and other columns can be filled in later in the workbook.</p>
+      <div class="form">
+        <label>Date<input id="sd" type="date" value="${dkey(new Date())}"></label>
+        <label>Instrument<select id="si">${s.instruments.filter(i => !i.retired || i.retired > new Date()).map(i => `<option>${esc(i.name)}</option>`).join("")}</select></label>
+        <label>First cartridge starts<input id="stt" type="time" value="${hhmm(s.firstStart)}"></label>
+        <label>Minutes between cartridges<input id="gap" type="number" min="0" step="5" value="0"></label>
+        <label>Operator<input id="so"></label>
+        <label>Instrument run version<input id="sv"></label>
+        <label class="wide">Sample IDs — one per line, in run order<textarea id="ss" rows="4" placeholder="S-1041&#10;S-1042"></textarea></label>
+      </div>
+      <div class="note" id="preview" style="margin-top:8px"></div>
+      <div class="actions"><span class="msg" id="m2"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="saves">Schedule cartridges</button></div>
+    </div></div>`;
+  dlg.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => openAdmin(b.dataset.tab));
+  dlg.querySelectorAll("[data-close]").forEach(b => b.onclick = () => dlg.close());
+  $("#addi").onclick = () => $("#irows").insertAdjacentHTML("beforeend", instRow({ name: "", cap: 4, from: null, retired: null, color: PALETTE[$("#irows").children.length % PALETTE.length] }));
+  $("#irows").onclick = e => { if (e.target.dataset.del != null) e.target.closest("tr").remove(); };
+  $("#savep").onclick = saveSettings;
+  $("#saves").onclick = scheduleRun;
+  ["sd", "si", "stt", "gap", "ss"].forEach(id => $("#" + id).oninput = previewPlan);
+  previewPlan();
+  if (!dlg.open) dlg.showModal();
+}
+const instRow = i => `<tr><td><input data-k="name" value="${esc(i.name)}" placeholder="Alpha 3"></td>
+  <td><input data-k="cap" type="number" min="1" value="${i.cap}"></td>
+  <td><input data-k="from" type="date" value="${toInputDate(i.from)}"></td>
+  <td><input data-k="retired" type="date" value="${toInputDate(i.retired)}"></td>
+  <td><input data-k="color" type="color" value="${i.color}" style="padding:0;height:30px"></td>
+  <td><button class="btn ghost" data-del aria-label="Remove">✕</button></td></tr>`;
+
+const msg = (id, t, ok) => { const m = $("#" + id); m.textContent = t; m.className = "msg " + (ok ? "ok" : "err"); };
+const colLetter = n => { let s = ""; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
+
+/* work out start times for the new cartridges and check them against the day's limit and existing runs */
+function plan(){
+  const date = $("#sd").value, inst = $("#si").value, time = $("#stt").value, gap = +$("#gap").value || 0;
+  const samples = $("#ss").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const i = instOf(inst), cap = i?.cap || 4;
+  if (!date || !inst || !time) return { err: "Pick a date, instrument and start time." };
+  if (!samples.length) return { err: "Enter at least one sample ID (one line per cartridge)." };
+  const [hh, mm] = time.split(":").map(Number);
+  const starts = samples.map((_, n) => hh * 60 + mm + n * (runMin() + gap));
+  const d = new Date(date + "T00:00");
+  if (i && !activeOn(i, d)) return { err: `${inst} isn't in service on ${fmtDate(d)}.` };
+  const existing = (S.byDay.get(date) || []).filter(c => c.inst === inst);
+  if (existing.length + samples.length > cap)
+    return { err: `${inst} takes ${cap} cartridges a day. ${existing.length >= cap ? "That day is already full." : existing.length ? `${existing.length} already booked, so ${cap - existing.length} more fit.` : `You entered ${samples.length}.`}` };
+  if (starts[starts.length - 1] + runMin() > 1440) return { err: "The last cartridge would finish after midnight. Start earlier or split across days." };
+  for (const s of starts) {
+    const hit = existing.find(c => c.start != null && s < c.start + runMin() && c.start < s + runMin());
+    if (hit) return { err: `${fmtTime(s)} overlaps ${label(hit)} (${span(hit)}). Pick another start time.` };
+  }
+  return { date, inst, samples, starts, d };
+}
+function previewPlan(){
+  const p = plan(), el = $("#preview");
+  el.innerHTML = p.err ? "" : "Will run: " + p.samples.map((s, n) => `<b>${esc(s)}</b> ${fmtTime(p.starts[n])}–${fmtTime((p.starts[n] + runMin()) % 1440)}`).join(" · ");
+}
+
+async function saveSettings(){
+  const inst = [...$("#irows").children].map(tr => {
+    const g = k => tr.querySelector(`[data-k=${k}]`).value;
+    return { name: g("name").trim(), cap: +g("cap") || 4, from: g("from") ? new Date(g("from") + "T00:00") : null,
+             retired: g("retired") ? new Date(g("retired") + "T00:00") : null, color: g("color") };
+  }).filter(i => i.name);
+  const runHours = +$("#rh").value || 2.5;
+  const firstStart = excelMinutes($("#fs").value) ?? 390;
+  const admins = $("#ad").value.split(/[;,\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (!S.demo && S.account && admins.length && !admins.includes(S.account.username.toLowerCase()))
+    return msg("m1", `Add your own email (${S.account.username}) to Admins, or you will lose the Admin button.`);
+  const btn = $("#savep"); btn.disabled = true; msg("m1", "Saving…", true);
+  try {
+    if (!S.demo) {
+      const rows = [["Setting", "Value", "", "", ""], ["Run time per cartridge (hours)", runHours, "", "", ""], ["First cartridge usually starts", hhmm(firstStart), "", "", ""], ["Admins", admins.join("; "), "", "", ""], ["", "", "", "", ""],
+        ["Instrument", "Cartridges per day", "In service from", "Retired on", "Colour"],
+        ...inst.map(i => [i.name, i.cap, i.from ? dkey(i.from) : "", i.retired ? dkey(i.retired) : "", i.color])];
+      const exists = await readSheet(CONFIG.settingsSheet);
+      if (!exists) await graph(`${S.base}/worksheets/add`, { method: "POST", body: { name: CONFIG.settingsSheet }, write: true });
+      else await graph(`${ws(CONFIG.settingsSheet)}/range(address='A1:F200')/clear`, { method: "POST", body: { applyTo: "Contents" }, write: true });
+      await graph(`${ws(CONFIG.settingsSheet)}/range(address='A1:E${rows.length}')`, { method: "PATCH", body: { values: rows }, write: true });
+      await loadLive();
+    } else {
+      S.settings = { runHours, firstStart, admins, instruments: inst }; buildRuns();
+    }
+    msg("m1", "Settings saved.", true); render(); setTimeout(() => $("#admin").close(), 700);
+  } catch (e) { msg("m1", writeError(e)); }
+  btn.disabled = false;
+}
+
+async function scheduleRun(){
+  const p = plan();
+  if (p.err) return msg("m2", p.err);
+  const btn = $("#saves"); btn.disabled = true; msg("m2", "Saving…", true);
+  try {
+    if (!S.demo) {
+      if (S.ix.start < 0) throw new Error(`Add a "Start Time" column to row 1 of "${CONFIG.runSheet}" first, so each cartridge's run time is recorded.`);
+      const width = S.headers.length, lastRow = +/(\d+)$/.exec(S.logAddress)[1];
+      const rows = p.samples.map((id, n) => {
+        const r = Array(width).fill("");
+        const f = { date: p.date, start: hhmm(p.starts[n]), operator: $("#so").value, instrument: p.inst, version: $("#sv").value, sampleId: id };
+        for (const [k, v] of Object.entries(f)) if (S.ix[k] >= 0) r[S.ix[k]] = v;
+        return r;
+      });
+      const addr = `A${lastRow + 1}:${colLetter(width - 1)}${lastRow + rows.length}`;
+      await graph(`${ws(CONFIG.runSheet)}/range(address='${addr}')`, { method: "PATCH", body: { values: rows }, write: true });
+      await loadLive();
+    } else {
+      p.samples.forEach((id, n) => S.rows.push(demoRow(p.d, p.starts[n], p.inst, $("#so").value || "—", id, n)));
+      buildRuns();
+    }
+    msg("m2", `${p.samples.length} cartridge${p.samples.length > 1 ? "s" : ""} scheduled.`, true);
+    S.month = new Date(p.d.getFullYear(), p.d.getMonth(), 1); S.selected = p.date; S.query = "";
+    render(); setTimeout(() => $("#admin").close(), 700);
+  } catch (e) { msg("m2", writeError(e)); }
+  btn.disabled = false;
+}
+const writeError = e => e.status === 403 || e.status === 401 ? "You don't have edit access to the workbook. Ask the owner for “Can edit”." : (e.message || "Couldn't save.");
+
+/* =========================  demo data  ========================= */
+let demoN = 0;
+function demoRow(date, start, inst, op, id, n){
+  const vals = { Date: dkey(date), "Start Time": start == null ? "" : fmtTime(start), Operator: op, Instrument: inst, "FCC ID": "FCC-" + id.slice(-4),
+    "FCC Layout": "L" + ((n % 2) + 1), "Sample Tube Lot": "ST-2611", "0.2 mL Cartridge Lot": "CL-0" + (40 + (++demoN % 3)),
+    "Sample ID": id, "Sample Description": "Demo sample", "Volume Loaded": "200 µL",
+    "QC Status": date < midnight(new Date()) ? (demoN % 9 === 4 ? "Fail" : "Pass") : "", "Instrument Run Version": "v2.4", Notes: "" };
+  return { r: 1e6 + demoN, date, inst, start, get: k => vals[{ fcc: "FCC ID", sampleId: "Sample ID", sampleDesc: "Sample Description", volume: "Volume Loaded",
+    qc: "QC Status", operator: "Operator", version: "Instrument Run Version" }[k]] || "", all: Object.entries(vals).filter(([, v]) => v) };
+}
+function loadDemo(){
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const today = midnight(new Date());
+  S.headers = ["Date","Start Time","Operator","Instrument","FCC ID","FCC Layout","Sample Tube Lot","0.2 mL Cartridge Lot","Deep Well Plate Lot","LSW Lot","HSW Lot","Tdt Mix Lot","Reporter Mix Lot","Sample ID","Sample Description","Volume Loaded","QC Status","Instrument Run Version","Notes"];
+  S.ix = colIndex(S.headers);
+  S.settings = { runHours: 2.5, firstStart: 390, admins: [], instruments: [
+    { name: "Alpha 1", cap: 4, from: null, retired: addDays(today, 38), color: PALETTE[0] },
+    { name: "Alpha 2", cap: 4, from: null, retired: null, color: PALETTE[1] },
+    { name: "Alpha 3", cap: 4, from: addDays(today, 17), retired: null, color: PALETTE[2] } ] };
+  const ops = ["J. Patel", "M. Chen", "R. Alvarez"]; let sid = 1000;
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  for (let o = -45; o <= 30; o++) {
+    const d = addDays(today, o); if (d.getDay() === 0 || d.getDay() === 6) continue;
+    for (const i of S.settings.instruments) {
+      if (!activeOn(i, d) || rnd() < .3) continue;
+      let k = 1 + Math.floor(rnd() * 4), st = 390, op = ops[Math.floor(rnd() * 3)], exact = rnd() < .5;
+      if (o === 0 && i.name === "Alpha 2") { k = 3; st = Math.max(0, Math.min(1440 - 3 * 150, nowMin - 60 - 150)); }
+      for (let c = 0; c < k; c++) S.rows.push(demoRow(d, exact || o === 0 ? st + c * 150 : null, i.name, op, "S-" + (++sid), c));
+    }
+  }
+  buildRuns(); S.lastLoad = new Date();
+}
+
+/* =========================  boot  ========================= */
+async function refresh(){
+  try { await loadLive(); S.error = null; }
+  catch (e) {
+    S.error = e.status === 403 || e.status === 404 ? "You don't have access to the run workbook. Ask an admin to share it with you (view access is enough)." : "Couldn't load the run workbook: " + e.message;
+  }
+  render();
+}
+(async function boot(){
+  if (S.demo) { loadDemo(); render(); setInterval(render, 60e3); return; }
+  if (typeof msal === "undefined") { $("#app").innerHTML = gate(`<div class="error">The Microsoft sign-in library didn't load. Check your network or ad blocker, then reload.</div>`); return; }
+  try { await initAuth(); } catch (e) { $("#app").innerHTML = gate(`<div class="error">Sign-in failed: ${esc(e.message)}</div>`); return; }
+  if (!S.account) {
+    $("#app").innerHTML = gate(`<p>Sign in with your work Microsoft account to see the Alpha run calendar.</p><button class="btn primary" id="in">Sign in with Microsoft</button>`);
+    $("#in").onclick = () => msalApp.loginRedirect({ scopes: READ });
+    return;
+  }
+  $("#app").innerHTML = gate(`<p>Loading runs…</p>`);
+  await refresh();
+  setInterval(refresh, CONFIG.refreshMinutes * 60e3);
+})();
+</script>
+</body>
+</html>
