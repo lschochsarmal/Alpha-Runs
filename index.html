@@ -705,9 +705,24 @@ function orgLegend(m){
   return names.length ? names.map(n => `<span class="orgkey"><span class="sw" style="--c:${S.orgColors[n]}"></span>${esc(n)} <span class="n">${counts[n]}</span></span>`).join("")
     : `<span class="orgkey">No runs this month</span>`;
 }
+/* Forgiving search: ignores case, spaces, dots, dashes and underscores ("e coli" = "E.coli" = "ecoli",
+   "alp0016 ext1" = "ALP0016_EXT1"); understands organism nicknames ("staph", "kleb", "candida", "ntc");
+   several words must all appear somewhere in the run. */
+const looseText = t => String(t ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const ORG_WORDS = { "E. coli": "escherichia coli ecoli", "S. aureus": "staphylococcus aureus staph mrsa", "K. pneumoniae": "klebsiella pneumoniae kpneu",
+  "C. albicans": "candida albicans yeast", "P. aeruginosa": "pseudomonas aeruginosa", "E. faecalis": "enterococcus faecalis", "Control": "control ntc hsw negative blank no template" };
+function searchMatch(c, query){
+  const q = looseText(query); if (!q) return false;
+  const orgText = looseText(c.org) + " " + (ORG_WORDS[c.org] || "").split(" ").map(looseText).join(" ");
+  if (orgText.includes(q) || detectOrg(query) === c.org) return true;
+  const hay = [c.org, c.inst, shortName(c.inst), ...c.row.all.map(([, v]) => v)].map(looseText).join(" ") + " " + orgText;
+  if (hay.includes(q)) return true;
+  const words = String(query).split(/\s+/).map(looseText).filter(Boolean);
+  return words.length > 1 && words.every(w => hay.includes(w));
+}
 function cartCard(c, { highlight, showDate } = {}){
   const st = status(c), i = instOf(c.inst), x = c.row;
-  const hit = highlight && x.all.some(([, v]) => v.toLowerCase().includes(highlight));
+  const hit = highlight && x.all.some(([, v]) => looseText(v).includes(looseText(highlight)));
   const bits = [x.get("fcc") && "FCC " + esc(x.get("fcc")), x.get("operator") && esc(x.get("operator")),
     x.get("version") && "run version " + esc(x.get("version")), x.get("volume") && esc(x.get("volume")),
     x.get("qc") && "QC " + esc(x.get("qc"))].filter(Boolean).join(" · ");
@@ -724,8 +739,8 @@ function cartCard(c, { highlight, showDate } = {}){
 function side(){
   const now = new Date();
   if (S.query) {
-    const q = S.query.toLowerCase();
-    const hits = S.runs.filter(c => c.org.toLowerCase().includes(q) || c.row.all.some(([, v]) => v.toLowerCase().includes(q))).reverse();
+    const q = S.query;
+    const hits = S.runs.filter(c => searchMatch(c, q)).reverse();
     return `<h3>Results for “${esc(S.query)}”</h3><div class="sub">${hits.length} cartridge${hits.length === 1 ? "" : "s"} found, newest first</div>
       ${hits.slice(0, 60).map(c => cartCard(c, { highlight: q, showDate: true })).join("") || `<div class="empty">Nothing matches. Check the spelling, or search part of the ID.</div>`}`;
   }
