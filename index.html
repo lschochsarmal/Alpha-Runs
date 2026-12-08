@@ -95,12 +95,36 @@ footer{display:flex;justify-content:flex-end;margin-top:28px;font:500 11px/1 var
 .noteform input{flex:1;min-width:180px}
 aside .notes{background:#F6FAF8;border:1px solid var(--rule-2);border-radius:6px;padding:10px 12px;margin:4px 0 12px}
 aside .notes h4{margin:0 0 4px;font:600 13px/1.2 var(--font);color:var(--teal)}
-.cnotes{display:flex;flex-direction:column;gap:2px;margin:1px 0 2px}
-.cnote{font:500 11px/1.25 var(--cond);color:var(--teal-deep);background:#E4F2EA;border-left:3px solid var(--c,var(--green));border-radius:2px;padding:2px 5px;
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.cnote b{color:var(--c,var(--teal));font-weight:600}
-.cmore{font:500 10px/1 var(--cond);color:var(--ink-3)}
-@media (max-width:700px){.cnote{-webkit-line-clamp:1;font-size:10px;padding:1px 3px}}
+.cnote{margin-top:auto;font:400 11px/1.2 var(--cond);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.cnote b{font-weight:600;color:var(--teal)} .cnote i{font-style:normal;color:var(--ink-3)}
+.noteslog{margin-top:18px;background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:14px 18px}
+.noteslog h3{margin:0 0 8px;font:600 16px/1.2 var(--brand);color:var(--teal)}
+.noteslog table{width:100%;border-collapse:collapse;font-size:13px}
+.noteslog td{border-top:1px solid var(--rule-2);padding:6px 8px;vertical-align:top}
+.noteslog td.d{white-space:nowrap;width:1%} .noteslog td.w{font:500 12px var(--cond);width:1%}
+.noteslog td.t{color:var(--ink-3);font-size:11px;white-space:nowrap;width:1%;text-align:right}
+aside .todaynotes{margin:0 0 16px;border-radius:6px}
+aside .todaynotes h3{font-size:16px}
+.slot[data-run],.cell[data-run]{cursor:pointer}
+.slot[data-run]:hover,.cell[data-run]:hover{transform:scale(1.25);transition:transform .08s}
+.seg{display:inline-flex;align-items:center;gap:0;border:1px solid var(--rule);border-radius:6px;overflow:hidden;font-size:12px}
+.seg span{padding:3px 8px;color:var(--ink-3)}
+.seg button{border:0;border-left:1px solid var(--rule);background:#fff;padding:3px 9px;color:var(--ink-2)}
+.seg button[aria-pressed=true]{background:var(--teal);color:#fff}
+.legend.orgs{margin:-4px 0 10px;justify-content:flex-end}
+.orgkey{display:inline-flex;align-items:center;gap:5px}
+.orgkey .sw{width:10px;height:12px;border-radius:2px;background:var(--c)}
+.orgkey .n{color:var(--ink-3)}
+.org{display:inline-block;font:600 11px/1 var(--font);color:#fff;background:var(--o);border-radius:10px;padding:3px 8px;vertical-align:1px}
+.org.big{font-size:12px;padding:4px 10px}
+#run{width:min(640px,96vw)}
+.runbox{border-top:6px solid var(--o)}
+.runbox h2{margin:10px 0 4px;font-size:20px;overflow-wrap:anywhere}
+.runbox .run-top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.runbox .when{margin:0;font-size:13px;color:var(--ink-2)} .runbox .hint{color:var(--ink-3);font-size:12px}
+.runbox .desc{font-size:13px;background:var(--paper);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
+.runbox dl.all{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px;margin:12px 0 0;max-height:46vh;overflow:auto}
+.runbox dl.all dt{color:var(--ink-3)} .runbox dl.all dd{margin:0;overflow-wrap:anywhere}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
 .bay h2{margin:0;font:600 16px/1.2 var(--font)}
@@ -146,7 +170,7 @@ aside .notes h4{margin:0 0 4px;font:600 13px/1.2 var(--font);color:var(--teal)}
 .line{display:flex;align-items:center;gap:6px;font-size:11px}
 .tag{font:500 11px/1 var(--cond);color:var(--c);min-width:20px}
 .slots{display:flex;gap:3px}
-.slot{display:inline-block;width:10px;height:15px;border-radius:2px;border:1.5px solid var(--c)}
+.slot{display:inline-block;width:12px;height:17px;border-radius:2px;border:1.5px solid var(--c)}
 .cnt{font:500 11px/1 var(--cond);color:var(--ink-3);margin-left:auto}
 .key{display:flex;align-items:center;gap:5px}
 .key .slot{width:8px;height:12px;margin-left:6px}
@@ -229,6 +253,7 @@ table.itab td{padding:3px 4px}
 <div class="wrap" id="app"></div>
 
 <dialog id="admin"></dialog>
+<dialog id="run" aria-label="Run details"></dialog>
 <input type="file" id="filein" accept=".xlsx,.xlsm,.xls" hidden>
 <input type="file" id="planin" accept=".xlsx,.xlsm,.xls" hidden>
 
@@ -435,7 +460,7 @@ function planRows(){
     if (used[uk] >= cap) continue;
     used[uk]++;
     const info = P.samples?.[String(p.target || "").trim().toLowerCase()] || {};
-    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "" };
+    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "", species: info.species || "" };
     const all = [["From", `${P.fileName || "plan sheet"}, slot ${p.slot ?? "?"}`], ["Target", p.target || "Sample TBD"], ["Status", p.status],
       ["Priority", info.priority], ["Species", info.species], ["Description", info.description], ["Sample type", info.type], ["Cleanup", info.cleanup],
       ["Run purpose", info.purpose], ["Cartridge lot", p.lot], ["Operator", p.operator], ["Notes", p.notes]]
@@ -445,9 +470,53 @@ function planRows(){
   }
   return out;
 }
+/* ---------- organism of each cartridge ----------
+   1. the plan sheet's Species column for that sample ID, 2. spotted in the sample description or ID
+   (E.coli, Ecoli, "Escherichai coli", Kpneu, Calbicans, S.aureus …), 3. another run of the same
+   sample (ALP0016_EXT1… and ALP0016_EXT2… share "ALP0016"), else "Not stated". NTC/HSW = control. */
+const ORGS = [
+  ["E. coli",        /(^|[^a-z])e\.?\s?coli|escheri\w*\s*coli/i,                  "#E07B39"],
+  ["S. aureus",      /(^|[^a-z])s\.?\s?aureus|staph\w*\s*aureus|\bmrsa\b/i,        "#C9A227"],
+  ["K. pneumoniae",  /(^|[^a-z])k\.?\s?pneu|klebsiella/i,                           "#3B7DD8"],
+  ["C. albicans",    /(^|[^a-z])c\.?\s?albicans|candida/i,                          "#9B59B6"],
+  ["P. aeruginosa",  /(^|[^a-z])p\.?\s?aerug|pseudomonas/i,                         "#2BA39A"],
+  ["E. faecalis",    /(^|[^a-z])e\.?\s?faec|enterococc/i,                           "#B5651D"],
+  ["Control",        /(^|[^a-z])ntc([^a-z]|$)|no template|hsw control|negative control|(^|[^a-z])blank([^a-z]|$)/i, "#8A979A"],
+];
+const ORG_EXTRA = ["#C2412D", "#5D6D7E", "#7FA33A", "#D35D8C"];
+const NOT_STATED = "Not stated", TBD = "Sample TBD";
+function detectOrg(text){
+  const t = String(text || ""); if (!t.trim()) return null;
+  for (const [name, re] of ORGS) if (re.test(t)) return name;
+  const m = /(?:^|[^A-Za-z])([A-Z])\.\s?([a-z]{4,})/.exec(t);      // any other "X.species"
+  return m ? `${m[1]}. ${m[2]}` : null;
+}
+const baseId = id => (/^(alp?)[\s_-]*0*(\d+)/i.exec(String(id || "").trim()) || []).slice(1, 3).join("").toLowerCase() || null;
+function assignOrganisms(){
+  const samples = S.planData?.samples || {}, byBase = {};
+  const fromSpecies = c => { const sp = c.row.get("species") || samples[c.row.get("sampleId").trim().toLowerCase()]?.species || "";
+    return /^(any|n\/?a|)$/i.test(String(sp).trim()) ? null : detectOrg(sp) || String(sp).trim(); };
+  for (const c of S.runs) {
+    c.org = fromSpecies(c) || detectOrg(c.row.get("sampleDesc")) || detectOrg(c.row.get("sampleId"));
+    const b = baseId(c.row.get("sampleId")); if (c.org && b && c.org !== "Control") byBase[b] = byBase[b] || c.org;
+  }
+  for (const c of S.runs) if (!c.org) c.org = byBase[baseId(c.row.get("sampleId"))] || (c.planned && !c.row.get("sampleId") ? TBD : NOT_STATED);
+  S.orgColors = {};
+  let extra = 0;
+  for (const name of [...new Set(S.runs.map(c => c.org))]) {
+    const known = ORGS.find(o => o[0] === name);
+    S.orgColors[name] = known ? known[2] : name === NOT_STATED || name === TBD ? "#C3CCCE" : ORG_EXTRA[extra++ % ORG_EXTRA.length];
+  }
+}
+const colorBy = () => store.get("colorBy") || "organism";
+const slotColor = c => colorBy() === "organism" ? S.orgColors[c.org] : instOf(c.inst)?.color;
+const orgChip = c => `<span class="org" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span>`;
+
 function buildRuns(){
   S.runs = [...S.rows, ...planRows()].map(r => ({ date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: r, planned: !!r.planned }));
   S.runs.sort((a, b) => a.date - b.date || (a.start ?? 1e4) - (b.start ?? 1e4) || a.row.r - b.row.r);
+  assignOrganisms();
+  S.runs.forEach((c, n) => c.id = n);
   S.byDay = new Map();
   for (const c of S.runs) { const k = dkey(c.date); if (!S.byDay.has(k)) S.byDay.set(k, []); S.byDay.get(k).push(c); }
   for (const list of S.byDay.values()) {
@@ -505,14 +574,14 @@ function render(){
   if (S.error && !S.rows.length) { app.innerHTML = gate(`<div class="error">${esc(S.error)}</div><button class="btn" onclick="location.reload()">Try again</button>`); return; }
   const isAdmin = S.demo || (!!CONFIG.clientId && S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
   const src = S.demo ? `<span class="source demo">Preview with demo data — <a href="${location.pathname}">open your run log instead</a></span>`
-    : S.viewer ? `<span class="source">Updated ${fmtAgo(S.pubAt)} from <b>${esc(S.fileName)}</b> · refreshes automatically</span>`
-    : S.fileName ? `<span class="source">${pubStatus()}From <b>${esc(S.fileName)}</b> · saved ${S.fileTime ? S.fileTime.toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit"}) : "…"}${S.handle ? " · updates automatically" : ""}</span>`
+    : S.viewer ? `<span class="source"><b>${esc(S.fileName)}</b> last saved ${fmtWhen(S.fileTime)} · published ${fmtAgo(S.pubAt)} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
+    : S.fileName ? `<span class="source">${pubStatus()}<b>${esc(S.fileName)}</b> last saved ${fmtWhen(S.fileTime)} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
     : `<span class="source">Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}</span>`;
   app.innerHTML = `
     <header>
       <div class="brand"><img src="${LOGO}" alt="Sarmal — New Era Genomics"><span class="bar"></span><div><h1>Alpha runs</h1><div class="srcline">${src}</div></div></div>
       <span class="spacer"></span>
-      <div class="search"><input id="q" type="search" placeholder="Find a sample, FCC ID or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
+      <div class="search"><input id="q" type="search" placeholder="Find a sample, organism or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
       ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
       ${S.fileName && !S.viewer ? `<button class="btn" id="chg" title="Tracking sheet: ${esc(S.fileName)}">Change file</button><button class="btn" id="plan" title="${S.planData ? "Plan: " + esc(S.planData.fileName) + " (click to change)" : ""}">${S.planData ? "Plan sheet ✓" : S.planPending ? "Reconnect plan sheet" : "Add plan sheet"}</button><button class="btn primary" id="share">Share with team</button>` : ""}
       ${S.viewer ? `<button class="btn ghost" id="asadmin" title="Admins: open the run log to update this dashboard">Admin</button>` : ""}
@@ -520,10 +589,9 @@ function render(){
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
     </header>
     ${S.notice ? `<div class="error" style="display:flex;gap:10px;align-items:center">${esc(S.notice)}<button class="linkish" id="notice-x" style="margin-left:auto">Dismiss</button></div>` : ""}
-    ${todayNotes()}
     <section class="bays" aria-label="Instrument status today">${bays()}</section>
     <div class="main">
-      <section>${calendar()}</section>
+      <section>${calendar()}${notesLog()}</section>
       <aside id="side" aria-live="polite">${side()}</aside>
     </div>
     <footer>CONFIDENTIAL AND FOR INTERNAL USE ONLY</footer>`;
@@ -552,7 +620,7 @@ function bays(){
     const cells = Array.from({ length: Math.max(i.cap, mine.length) }, (_, n) => {
       const c = mine[n]; if (!c) return `<span class="cell ${n - mine.length < left ? "" : "gone"}" title="${n - mine.length < left ? "Free" : "No longer available today"}"></span>`;
       const s = status(c, now);
-      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" title="${esc(label(c))} · ${span(c)} · ${s}"></span>`;
+      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
     return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
       <h2>${esc(i.name)}</h2>
@@ -584,12 +652,12 @@ function calendar(){
       const slots = Array.from({ length: Math.max(i.cap, cs.length) }, (_, x) => {
         const c = cs[x]; if (!c) return x - cs.length < left ? `<span class="slot" title="Free"></span>` : `<span class="slot gone" title="Not used"></span>`;
         const s = status(c, now);
-        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" title="${esc(label(c))} · ${span(c)} · ${s}"></span>`;
+        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
       return `<div class="line" style="--c:${i.color}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
-    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${noteMark(k)}${lines}</button>`;
+    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${noteMark(k)}</button>`;
   }
   const monthCarts = S.runs.filter(c => c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear()).length;
   return `
@@ -600,14 +668,39 @@ function calendar(){
       <button class="btn" id="tod">Today</button>
       <span class="source">${monthCarts} cartridges this month</span>
       <div class="legend">
+        <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${S.settings.instruments.map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
         <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused · ~ = estimated time</span>
       </div>
+      ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
     <div class="cal"><div class="dow">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => `<div>${d}</div>`).join("")}</div>
     <div class="grid">${cells}</div></div>`;
 }
 
+function openRun(id){
+  const c = S.runs[id]; if (!c) return;
+  const dlg = $("#run"), st = status(c), i = instOf(c.inst), x = c.row;
+  dlg.innerHTML = `<div class="dlg runbox" style="--o:${S.orgColors[c.org]}">
+    <div class="run-top"><span class="org big" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span><span class="pill ${st}">${st}${c.planned && x.priority ? " · priority " + esc(x.priority) : ""}</span>
+      ${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
+    <h2>${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "Cartridge"))}</h2>
+    <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">(estimated from the day's order: no start time entered)</span>` : ""}</p>
+    ${x.get("sampleDesc") ? `<p class="desc">${esc(x.get("sampleDesc"))}</p>` : ""}
+    <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    <div class="actions"><button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
+  $("#run-close").onclick = () => dlg.close();
+  $("#run-day").onclick = () => { dlg.close(); jumpTo(dkey(c.date)); };
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+}
+function orgLegend(m){
+  const inMonth = S.runs.filter(c => c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear() && !S.hidden.has(c.inst));
+  const counts = {}; for (const c of inMonth) counts[c.org] = (counts[c.org] || 0) + 1;
+  const names = Object.keys(counts).sort((a, b) => (a === TBD) - (b === TBD) || (a === NOT_STATED) - (b === NOT_STATED) || (a === "Control") - (b === "Control") || counts[b] - counts[a]);
+  return names.length ? names.map(n => `<span class="orgkey"><span class="sw" style="--c:${S.orgColors[n]}"></span>${esc(n)} <span class="n">${counts[n]}</span></span>`).join("")
+    : `<span class="orgkey">No runs this month</span>`;
+}
 function cartCard(c, { highlight, showDate } = {}){
   const st = status(c), i = instOf(c.inst), x = c.row;
   const hit = highlight && x.all.some(([, v]) => v.toLowerCase().includes(highlight));
@@ -618,7 +711,7 @@ function cartCard(c, { highlight, showDate } = {}){
     ${showDate ? `<button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date, {weekday:"short", day:"numeric", month:"short", year:"numeric"})}</button>` : ""}
     <div class="run-h"><span class="time">${span(c)}</span><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong>
       <span class="pill ${st}">${st}${c.planned && c.row.priority ? " · priority " + esc(c.row.priority) : ""}</span>${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
-    <div class="samp">${esc(x.get("sampleId") || "—")}${x.get("sampleDesc") ? ` <span>${esc(x.get("sampleDesc"))}</span>` : ""}</div>
+    <div class="samp">${orgChip(c)} ${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "—"))}${x.get("sampleDesc") ? ` <span>${esc(x.get("sampleDesc"))}</span>` : ""}</div>
     ${bits ? `<div class="meta">${bits}</div>` : ""}
     <details><summary>All details (lots, layout, notes)</summary><dl>${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
   </div>`;
@@ -628,7 +721,7 @@ function side(){
   const now = new Date();
   if (S.query) {
     const q = S.query.toLowerCase();
-    const hits = S.runs.filter(c => c.row.all.some(([, v]) => v.toLowerCase().includes(q))).reverse();
+    const hits = S.runs.filter(c => c.org.toLowerCase().includes(q) || c.row.all.some(([, v]) => v.toLowerCase().includes(q))).reverse();
     return `<h3>Results for “${esc(S.query)}”</h3><div class="sub">${hits.length} cartridge${hits.length === 1 ? "" : "s"} found, newest first</div>
       ${hits.slice(0, 60).map(c => cartCard(c, { highlight: q, showDate: true })).join("") || `<div class="empty">Nothing matches. Check the spelling, or search part of the ID.</div>`}`;
   }
@@ -645,7 +738,7 @@ function side(){
   const next = S.runs.filter(c => UPCOMING.includes(status(c, now))).slice(0, 10);
   const recent = S.runs.filter(c => status(c, now) === "Completed").slice(-6).reverse();
   const row = c => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${esc(label(c))}</span></div>`;
-  return `${live.length ? `<h3>Running now</h3>${live.map(c => cartCard(c)).join("")}<div style="height:14px"></div>` : ""}
+  return `${todayNotes()}${live.length ? `<h3>Running now</h3>${live.map(c => cartCard(c)).join("")}<div style="height:14px"></div>` : ""}
     <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled. Admins add cartridges from Admin › Schedule cartridges.</div>`}
     <h3 style="margin-top:18px">Recently completed</h3>${recent.map(row).join("") || `<div class="empty">No completed cartridges yet.</div>`}
     <p class="source" style="margin-top:16px">Click any day to see exactly what ran on it.</p>`;
@@ -656,7 +749,12 @@ function wire(isAdmin){
   $("#prev").onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() - 1, 1); render(); };
   $("#next").onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + 1, 1); render(); };
   $("#tod").onclick = () => jumpTo(dkey(new Date()));
-  document.querySelectorAll(".day").forEach(b => b.onclick = () => { S.selected = b.dataset.day; S.query = ""; render(); });
+  document.querySelectorAll(".day").forEach(b => b.onclick = e => {
+    const r = e.target.closest("[data-run]"); if (r) return openRun(+r.dataset.run);
+    S.selected = b.dataset.day; S.query = ""; render(); });
+  document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
+  document.querySelectorAll("[data-colorby]").forEach(b => b.onclick = () => { store.set("colorBy", b.dataset.colorby); render(); });
+  document.querySelectorAll(".noteslog [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
   document.querySelectorAll("[data-inst]").forEach(c => c.onchange = () => { c.checked ? S.hidden.delete(c.dataset.inst) : S.hidden.add(c.dataset.inst); render(); });
   wireSide(); wireNotes($(".todaynotes"));
   let t; const q = $("#q");
@@ -827,7 +925,7 @@ let demoN = 0;
 function demoRow(date, start, inst, op, id, n){
   const vals = { Date: dkey(date), "Start Time": start == null ? "" : fmtTime(start), Operator: op, Instrument: inst, "FCC ID": "FCC-" + id.slice(-4),
     "FCC Layout": "L" + ((n % 2) + 1), "Sample Tube Lot": "ST-2611", "0.2 mL Cartridge Lot": "CL-0" + (40 + (++demoN % 3)),
-    "Sample ID": id, "Sample Description": "Demo sample", "Volume Loaded": "200 µL",
+    "Sample ID": id, "Sample Description": ["E.coli spiked blood, 200 CFU/mL", "S.aureus spiked blood, 200 CFU/mL", "K.pneumoniae spiked blood, 200 CFU/mL", "C.albicans spiked blood, 200 CFU/mL", "E.coli CTXM15 rep 2", "NTC (water) control"][(parseInt(id.slice(-2), 10) || 0) % 6], "Volume Loaded": "200 µL",
     "QC Status": date < midnight(new Date()) ? (demoN % 9 === 4 ? "Fail" : "Pass") : "", "Instrument Run Version": "v2.4", Notes: "" };
   return { r: 1e6 + demoN, date, inst, start, get: k => vals[{ fcc: "FCC ID", sampleId: "Sample ID", sampleDesc: "Sample Description", volume: "Volume Loaded",
     qc: "QC Status", operator: "Operator", version: "Instrument Run Version" }[k]] || "", all: Object.entries(vals).filter(([, v]) => v) };
@@ -1038,7 +1136,7 @@ function fileGate(error, handle){
 setInterval(async () => {
   if (!S.handle || $("#admin").open) return;
   try {
-    const f = await S.handle.getFile();
+    const f = await S.handle.getFile(); S.checkedAt = Date.now();
     if (f.lastModified !== S.fileMod && document.activeElement?.id !== "q") { await readFile(f); render(); autoPublish(); }
   } catch {}
   try {
@@ -1199,7 +1297,7 @@ function startViewerRefresh(){
   clearInterval(viewerTimer);
   viewerTimer = setInterval(async () => {
     if (!S.viewer) return clearInterval(viewerTimer);
-    try { const box = await fetchPublished(); if (box && box.publishedAt !== S.pubAt) { await loadPublished(box); refreshHeader(); } } catch {}
+    try { const box = await fetchPublished(); S.checkedAt = Date.now(); if (box && box.publishedAt !== S.pubAt) { await loadPublished(box); refreshHeader(); } } catch {}
   }, 90e3);
 }
 function lockedGate(msgText){
@@ -1224,6 +1322,9 @@ const NOTES_PATH = "data/notes.enc.json";
 S.notes = {};
 const canNote = () => S.demo || !!(store.get("token") && store.get("key"));
 const fmtClock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+// "today 7:40 AM", "yesterday 4:48 PM", or "Mon, Dec 7, 4:48 PM"
+const fmtWhen = d => { if (!d) return "…"; const t = midnight(new Date()), day = midnight(d);
+  return +day === +t ? "today " + fmtClock(d) : +day === +addDays(t, -1) ? "yesterday " + fmtClock(d) : d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 async function readNotesBox(){
   if (store.get("token")) {
     const cur = await gh(`/contents/${NOTES_PATH}`);
@@ -1256,11 +1357,19 @@ async function changeNotes(fn){
   await putNotes(S.notes);
 }
 // the day's notes, written out at the top of its calendar box (first two, then "+N more")
+// one quiet line at the bottom of the calendar box, so the runs stay easy to read
 function noteMark(k){
   const list = S.notes[k] || []; if (!list.length) return "";
-  const shown = list.slice(0, 2).map(n => { const i = n.inst && instOf(n.inst);
-    return `<span class="cnote" style="${i ? `--c:${i.color}` : ""}">${n.inst ? `<b>${esc(shortName(n.inst))}</b> ` : ""}${esc(n.text)}</span>`; }).join("");
-  return `<span class="cnotes" title="${esc(list.map(x => (x.inst ? shortName(x.inst) + ": " : "") + x.text).join("\n"))}">${shown}${list.length > 2 ? `<span class="cmore">+${list.length - 2} more</span>` : ""}</span>`;
+  const n = list[0];
+  return `<span class="cnote" title="${esc(list.map(x => (x.inst ? shortName(x.inst) + ": " : "") + x.text).join("\n"))}">✎ ${n.inst ? `<b>${esc(shortName(n.inst))}</b> ` : ""}${esc(n.text)}${list.length > 1 ? ` <i>+${list.length - 1}</i>` : ""}</span>`;
+}
+function notesLog(){
+  const days = Object.keys(S.notes).filter(k => S.notes[k]?.length).sort().reverse();
+  if (!days.length && !canNote()) return "";
+  return `<section class="noteslog"><h3>Notes log</h3>${days.length ? `<table><tbody>${days.slice(0, 45).map(k => S.notes[k].map((n, j) => { const i = n.inst && instOf(n.inst);
+      return `<tr>${j === 0 ? `<td rowspan="${S.notes[k].length}" class="d"><button class="linkish" data-jump="${k}">${fmtDate(new Date(k + "T00:00"), { weekday: "short", month: "short", day: "numeric" })}</button></td>` : ""}
+        <td class="w" style="${i ? `color:${i.color}` : ""}">${n.inst ? esc(shortName(n.inst)) : "All"}</td><td>${esc(n.text)}</td><td class="t">${fmtClock(n.at)}</td></tr>`; }).join("")).join("")}</tbody></table>`
+    : `<div class="empty">No notes yet. Add one from Today's notes on the right, or click a day.</div>`}</section>`;
 }
 function noteList(k){
   const list = S.notes[k] || [];
@@ -1283,8 +1392,8 @@ function notesBlock(k){
 function todayNotes(){
   const k = dkey(new Date()), list = noteList(k);
   if (!list && !canNote()) return "";
-  return `<section class="todaynotes notes" aria-label="Today's notes"><h3>Today's notes · ${fmtDate(new Date(), { weekday: "long", day: "numeric", month: "short" })}</h3>
-    ${list || `<div class="empty" style="padding:2px 0">Nothing noted yet today. Add anything the team should know, like reagent or protocol changes.</div>`}${noteForm(k)}</section>`;
+  return `<section class="todaynotes notes" aria-label="Today's notes"><h3>Today's notes</h3>
+    ${list || `<div class="empty" style="padding:2px 0">Nothing noted yet today.</div>`}${noteForm(k)}</section>`;
 }
 function wireNotes(root){
   if (!root) return;
