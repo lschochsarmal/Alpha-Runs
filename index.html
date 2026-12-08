@@ -115,7 +115,7 @@ aside .todaynotes h3{font-size:16px}
 .orgkey{display:inline-flex;align-items:center;gap:5px}
 .orgkey .sw{width:10px;height:12px;border-radius:2px;background:var(--c)}
 .orgkey .n{color:var(--ink-3)}
-.org{display:inline-block;font:600 11px/1 var(--font);color:#fff;background:var(--o);border-radius:10px;padding:3px 8px;vertical-align:1px}
+.org{display:inline-block;font:600 11px/1 var(--font);color:#1d3b40;background:var(--o);border-radius:10px;padding:3px 8px;vertical-align:1px}
 .org.big{font-size:12px;padding:4px 10px}
 #run{width:min(640px,96vw)}
 .runbox{border-top:6px solid var(--o)}
@@ -131,14 +131,14 @@ aside .todaynotes h3{font-size:16px}
 .bay .state{font-size:12px;color:var(--ink-2);grid-column:1/-1}
 .bay .state b{color:var(--ink)}
 .cells{display:flex;gap:5px;align-self:center}
-.cell{width:16px;height:30px;border-radius:3px;border:1.5px solid var(--c);background:transparent}
+.cell{width:16px;height:30px;border-radius:4px;border:1.5px solid color-mix(in srgb,var(--c) 62%,#1d3b40);background:#fff}
 .cell.done,.slot.done{background:var(--c)}
-.cell.sched,.slot.sched{background:repeating-linear-gradient(135deg,var(--c) 0 2px,transparent 2px 5px)}
+.cell.sched,.slot.sched{background:repeating-linear-gradient(135deg,var(--c) 0 3px,#fff 3px 5px)}
 .cell.live,.slot.live{background:var(--c);outline:2px solid var(--running);outline-offset:1px;animation:glow 2.4s ease-in-out infinite}
 .cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
 .cell.gone,.slot.gone{border-style:dashed;opacity:.35}
-.cell.plan,.slot.plan{border-style:dotted;background:radial-gradient(circle,var(--c) 0 28%,transparent 32%)}
-.cell.plan{background:radial-gradient(circle,var(--c) 0 22%,transparent 26%)}
+.cell.plan,.slot.plan{border-style:dashed;background:radial-gradient(circle,color-mix(in srgb,var(--c) 62%,#1d3b40) 0 22%,color-mix(in srgb,var(--c) 35%,#fff) 26%)}
+.cell.plan{background:radial-gradient(circle,color-mix(in srgb,var(--c) 62%,#1d3b40) 0 18%,color-mix(in srgb,var(--c) 35%,#fff) 22%)}
 @keyframes glow{50%{opacity:.55}}
 @media (prefers-reduced-motion:reduce){.cell.live,.slot.live{animation:none}}
 
@@ -151,7 +151,7 @@ aside .todaynotes h3{font-size:16px}
 .calbar h3{font:600 20px/1 var(--font);margin:0 8px 0 4px;min-width:170px}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--ink-2);margin-left:auto;flex-wrap:wrap}
 .legend label{display:flex;align-items:center;gap:6px;cursor:pointer}
-.legend .sw{width:10px;height:14px;border-radius:2px;background:var(--c)}
+.legend .sw{width:10px;height:14px;border-radius:3px;background:var(--c);border:1px solid color-mix(in srgb,var(--c) 62%,#1d3b40)}
 .legend .sw.hollow{background:transparent;border:1.5px solid var(--ink-3)}
 .legend input{margin:0}
 .cal{background:var(--panel);border:1px solid var(--rule);border-radius:8px;overflow:hidden}
@@ -167,11 +167,12 @@ aside .todaynotes h3{font-size:16px}
 .day.sel{box-shadow:inset 0 0 0 2px var(--ink)}
 .num{font:500 15px/1 var(--cond);color:var(--ink-2)}
 .day.today .num{color:var(--ink);font-weight:600}
-.line{display:flex;align-items:center;gap:6px;font-size:11px}
-.tag{font:500 11px/1 var(--cond);color:var(--c);min-width:20px}
+.line{display:flex;align-items:center;gap:6px;font-size:11px;background:color-mix(in srgb,var(--ic) 9%,#fff);border:1px solid color-mix(in srgb,var(--ic) 22%,#fff);border-left:4px solid var(--ic);border-radius:5px;padding:3px 5px 3px 4px}
+.day.past .line{background:color-mix(in srgb,var(--ic) 6%,#f6f8f8)}
+.tag{font:600 10px/1 var(--cond);color:#fff;background:var(--ic);border-radius:3px;padding:3px 4px;min-width:22px;text-align:center}
 .slots{display:flex;gap:3px}
-.slot{display:inline-block;width:12px;height:17px;border-radius:2px;border:1.5px solid var(--c)}
-.cnt{font:500 11px/1 var(--cond);color:var(--ink-3);margin-left:auto}
+.slot{display:inline-block;width:12px;height:17px;border-radius:3px;border:1.5px solid color-mix(in srgb,var(--c) 62%,#1d3b40);background:#fff}
+.cnt{font:500 11px/1 var(--cond);color:color-mix(in srgb,var(--ic) 70%,#5a6b6e);margin-left:auto}
 .key{display:flex;align-items:center;gap:5px}
 .key .slot{width:8px;height:12px;margin-left:6px}
 .ihead{font:600 13px/1.2 var(--font);margin:16px 0 0;padding-top:10px;border-top:3px solid var(--c);color:var(--c);display:flex;justify-content:space-between}
@@ -180,6 +181,7 @@ aside .todaynotes h3{font-size:16px}
 .samp{font-weight:600;margin-top:4px;overflow-wrap:anywhere}
 .meta,details dd{overflow-wrap:anywhere}
 .samp span{font-weight:400;color:var(--ink-3)}
+.samp .org{color:#1d3b40;font-weight:600}
 .mini{display:grid;grid-template-columns:90px 70px 28px 1fr;gap:6px;padding:7px 0;border-top:1px solid var(--rule-2);font-size:13px;align-items:baseline}
 .mini .id{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .offline{font-size:11px;color:var(--ink-3)}
@@ -269,7 +271,7 @@ const dkey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const fmtTime = m => m == null ? "time not set" : new Date(2000,0,1,0,m).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
 const fmtDate = (d, o = {weekday:"short", day:"numeric", month:"short"}) => d.toLocaleDateString([], o);
-const PALETTE = ["#176B6E", "#4FA98E", "#1E93A6", "#B07A1E", "#7A5BA8", "#C2412D"]; // Sarmal teal, green, helix cyan, then extras
+const PALETTE = ["#1F6F75", "#3F9A80", "#4C78A8", "#7A6AA8", "#A0784A", "#5E7180"]; // Sarmal teal, sea green, slate blue, then extras
 // "Alpha 1", "alpha1", "AX 1" and "AX-1" are the same instrument
 const canon = n => { const t = String(n ?? "").trim(), m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(t); return m ? "AX-" + m[1] : t; };
 const shortName = n => { const m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(String(n).trim()); return m ? "A" + m[1] : String(n).slice(0, 4); };
@@ -475,15 +477,15 @@ function planRows(){
    (E.coli, Ecoli, "Escherichai coli", Kpneu, Calbicans, S.aureus …), 3. another run of the same
    sample (ALP0016_EXT1… and ALP0016_EXT2… share "ALP0016"), else "Not stated". NTC/HSW = control. */
 const ORGS = [
-  ["E. coli",        /(^|[^a-z])e\.?\s?coli|escheri\w*\s*coli/i,                  "#E07B39"],
-  ["S. aureus",      /(^|[^a-z])s\.?\s?aureus|staph\w*\s*aureus|\bmrsa\b/i,        "#C9A227"],
-  ["K. pneumoniae",  /(^|[^a-z])k\.?\s?pneu|klebsiella/i,                           "#3B7DD8"],
-  ["C. albicans",    /(^|[^a-z])c\.?\s?albicans|candida/i,                          "#9B59B6"],
-  ["P. aeruginosa",  /(^|[^a-z])p\.?\s?aerug|pseudomonas/i,                         "#2BA39A"],
-  ["E. faecalis",    /(^|[^a-z])e\.?\s?faec|enterococc/i,                           "#B5651D"],
-  ["Control",        /(^|[^a-z])ntc([^a-z]|$)|no template|hsw control|negative control|(^|[^a-z])blank([^a-z]|$)/i, "#8A979A"],
+  ["E. coli",        /(^|[^a-z])e\.?\s?coli|escheri\w*\s*coli/i,                  "#7FB0DE"],   // soft blue
+  ["S. aureus",      /(^|[^a-z])s\.?\s?aureus|staph\w*\s*aureus|\bmrsa\b/i,        "#93D3AE"],   // mint
+  ["K. pneumoniae",  /(^|[^a-z])k\.?\s?pneu|klebsiella/i,                           "#B3A6E0"],   // lavender
+  ["C. albicans",    /(^|[^a-z])c\.?\s?albicans|candida/i,                          "#E6AFC6"],   // dusty rose
+  ["P. aeruginosa",  /(^|[^a-z])p\.?\s?aerug|pseudomonas/i,                         "#7FCFCB"],   // aqua
+  ["E. faecalis",    /(^|[^a-z])e\.?\s?faec|enterococc/i,                           "#D9C894"],   // sand
+  ["Control",        /(^|[^a-z])ntc([^a-z]|$)|no template|hsw control|negative control|(^|[^a-z])blank([^a-z]|$)/i, "#B8C4C7"],   // cool grey
 ];
-const ORG_EXTRA = ["#C2412D", "#5D6D7E", "#7FA33A", "#D35D8C"];
+const ORG_EXTRA = ["#9FC3E8", "#A8DCC8", "#C9BEEA", "#F0C3B4"];
 const NOT_STATED = "Not stated", TBD = "Sample TBD";
 function detectOrg(text){
   const t = String(text || ""); if (!t.trim()) return null;
@@ -505,7 +507,7 @@ function assignOrganisms(){
   let extra = 0;
   for (const name of [...new Set(S.runs.map(c => c.org))]) {
     const known = ORGS.find(o => o[0] === name);
-    S.orgColors[name] = known ? known[2] : name === NOT_STATED || name === TBD ? "#C3CCCE" : ORG_EXTRA[extra++ % ORG_EXTRA.length];
+    S.orgColors[name] = known ? known[2] : name === NOT_STATED || name === TBD ? "#E1E7E8" : ORG_EXTRA[extra++ % ORG_EXTRA.length];
   }
 }
 const colorBy = () => store.get("colorBy") || "organism";
@@ -654,7 +656,7 @@ function calendar(){
         const s = status(c, now);
         return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
-      return `<div class="line" style="--c:${i.color}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
+      return `<div class="line" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
     cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${noteMark(k)}</button>`;
