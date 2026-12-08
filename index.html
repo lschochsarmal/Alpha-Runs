@@ -24,7 +24,7 @@ const CONFIG = {
   clientId: "",              // Application (client) ID from Azure / Entra app registration
   tenantId: "organizations", // Your Directory (tenant) ID, or "organizations"
   workbookShareUrl: "",      // Share link to the Excel file (OneDrive/SharePoint)
-  runSheet: "Run Log",       // Worksheet with one row per cartridge
+  runSheet: "On Instrument Runs", // Worksheet with one row per cartridge (if missing, the first sheet with Date + Instrument headers is used)
   settingsSheet: "Settings", // Worksheet the Admin panel reads/writes (created if missing)
   refreshMinutes: 5
 };
@@ -108,7 +108,8 @@ h1{font:600 22px/1 var(--font);margin:0;letter-spacing:-.01em}
 .ihead{font:600 13px/1.2 var(--font);margin:16px 0 0;padding-top:10px;border-top:3px solid var(--c);color:var(--c);display:flex;justify-content:space-between}
 .ihead span{color:var(--ink-3);font-weight:400}
 .run-h .time{font-weight:600}
-.samp{font-weight:600;margin-top:4px}
+.samp{font-weight:600;margin-top:4px;overflow-wrap:anywhere}
+.meta,details dd{overflow-wrap:anywhere}
 .samp span{font-weight:400;color:var(--ink-3)}
 .mini{display:grid;grid-template-columns:90px 70px 28px 1fr;gap:6px;padding:7px 0;border-top:1px solid var(--rule-2);font-size:13px;align-items:baseline}
 .mini .id{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -195,7 +196,7 @@ const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 
 const fmtTime = m => m == null ? "time not set" : new Date(2000,0,1,0,m).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
 const fmtDate = (d, o = {weekday:"short", day:"numeric", month:"short"}) => d.toLocaleDateString([], o);
 const PALETTE = ["#2A62C9", "#C97A12", "#23895A", "#8A4FBF", "#C2412D", "#13808F"];
-const shortName = n => { const m = /alpha\s*(\d+)/i.exec(n); return m ? "A" + m[1] : String(n).slice(0, 3); };
+const shortName = n => { const m = /^(?:alpha|ax)[\s_-]*(\d+)$/i.exec(String(n).trim()); return m ? "A" + m[1] : String(n).slice(0, 4); };
 
 function excelDate(v){
   if (v === "" || v == null) return null;
@@ -318,13 +319,23 @@ function colIndex(headers){
   return idx;
 }
 
+// the header row is the first row (within the top 15) that has both "Date" and "Instrument"
+function headerRow(values){
+  for (let r = 0; r < Math.min(values.length, 15); r++) {
+    const ix = colIndex((values[r] || []).map(h => String(h ?? "").trim()));
+    if (ix.date >= 0 && ix.instrument >= 0) return r;
+  }
+  return -1;
+}
 function ingest(values, text, settings){
-  S.headers = (values[0] || []).map(h => String(h).trim());
+  const hr = headerRow(values);
+  if (hr < 0) throw new Error(`Couldn't find the run table in "${CONFIG.runSheet}". It needs a header row with "Date" and "Instrument" columns.`);
+  S.headers = values[hr].map(h => String(h ?? "").trim());
+  S.headerRowIndex = hr;
   const ix = colIndex(S.headers);
-  if (ix.date < 0 || ix.instrument < 0) throw new Error(`The "${CONFIG.runSheet}" sheet needs "Date" and "Instrument" columns in row 1.`);
   S.ix = ix;
   S.rows = [];
-  for (let r = 1; r < values.length; r++) {
+  for (let r = hr + 1; r < values.length; r++) {
     const v = values[r], t = (text && text[r]) || v;
     const date = excelDate(v[ix.date]); const inst = String(v[ix.instrument] ?? "").trim();
     if (!date || !inst) continue;
@@ -662,7 +673,9 @@ async function scheduleRun(){
         for (const [k, v] of Object.entries(f)) if (S.ix[k] >= 0) r[S.ix[k]] = v;
         return r;
       });
-      const addr = `A${lastRow + 1}:${colLetter(width - 1)}${lastRow + rows.length}`;
+      const c0 = /!\$?([A-Z]+)\$?\d+/.exec(S.logAddress)?.[1] || "A";
+      const n0 = [...c0].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      const addr = `${c0}${lastRow + 1}:${colLetter(n0 + width - 1)}${lastRow + rows.length}`;
       await graph(`${ws(CONFIG.runSheet)}/range(address='${addr}')`, { method: "PATCH", body: { values: rows }, write: true });
       await loadLive();
     } else {
@@ -728,9 +741,10 @@ const loadHandle = () => idb("readonly", st => st.get("file")).catch(() => null)
 async function readFile(file){
   await loadXLSX();
   const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+  const rowsOf = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "", sheetRows: 15 });
   const name = wb.SheetNames.find(n => n.trim().toLowerCase() === CONFIG.runSheet.toLowerCase())
-    || wb.SheetNames.find(n => n.trim().toLowerCase() !== CONFIG.settingsSheet.toLowerCase());
-  if (!name) throw new Error("That file has no worksheets.");
+    || wb.SheetNames.find(n => n.trim().toLowerCase() !== CONFIG.settingsSheet.toLowerCase() && headerRow(rowsOf(n)) >= 0);
+  if (!name) throw new Error(`Couldn't find the instrument run sheet in ${file.name}. Pick the tracking workbook, or check the sheet has "Date" and "Instrument" headers.`);
   CONFIG.runSheet = name;
   const sheet = wb.Sheets[name];
   const values = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
