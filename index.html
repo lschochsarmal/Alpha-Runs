@@ -95,7 +95,12 @@ footer{display:flex;justify-content:flex-end;margin-top:28px;font:500 11px/1 var
 .noteform input{flex:1;min-width:180px}
 aside .notes{background:#F6FAF8;border:1px solid var(--rule-2);border-radius:6px;padding:10px 12px;margin:4px 0 12px}
 aside .notes h4{margin:0 0 4px;font:600 13px/1.2 var(--font);color:var(--teal)}
-.nmark{position:absolute;top:6px;right:8px;font:500 11px/1 var(--cond);color:#fff;background:var(--green);border-radius:8px;padding:2px 6px}
+.cnotes{display:flex;flex-direction:column;gap:2px;margin:1px 0 2px}
+.cnote{font:500 11px/1.25 var(--cond);color:var(--teal-deep);background:#E4F2EA;border-left:3px solid var(--c,var(--green));border-radius:2px;padding:2px 5px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.cnote b{color:var(--c,var(--teal));font-weight:600}
+.cmore{font:500 10px/1 var(--cond);color:var(--ink-3)}
+@media (max-width:700px){.cnote{-webkit-line-clamp:1;font-size:10px;padding:1px 3px}}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
 .bay h2{margin:0;font:600 16px/1.2 var(--font)}
@@ -1250,9 +1255,12 @@ async function changeNotes(fn){
   for (const k of Object.keys(S.notes)) if (!S.notes[k].length) delete S.notes[k];
   await putNotes(S.notes);
 }
+// the day's notes, written out at the top of its calendar box (first two, then "+N more")
 function noteMark(k){
-  const n = S.notes[k]?.length; if (!n) return "";
-  return `<span class="nmark" title="${esc(S.notes[k].map(x => x.text).join("\n"))}">${n} note${n > 1 ? "s" : ""}</span>`;
+  const list = S.notes[k] || []; if (!list.length) return "";
+  const shown = list.slice(0, 2).map(n => { const i = n.inst && instOf(n.inst);
+    return `<span class="cnote" style="${i ? `--c:${i.color}` : ""}">${n.inst ? `<b>${esc(shortName(n.inst))}</b> ` : ""}${esc(n.text)}</span>`; }).join("");
+  return `<span class="cnotes" title="${esc(list.map(x => (x.inst ? shortName(x.inst) + ": " : "") + x.text).join("\n"))}">${shown}${list.length > 2 ? `<span class="cmore">+${list.length - 2} more</span>` : ""}</span>`;
 }
 function noteList(k){
   const list = S.notes[k] || [];
