@@ -560,10 +560,12 @@ function detectOrg(text){
 const baseId = id => (/^(alp?)[\s_-]*0*(\d+)/i.exec(String(id || "").trim()) || []).slice(1, 3).join("").toLowerCase() || null;
 function assignOrganisms(){
   const samples = S.planData?.samples || {}, byBase = {};
-  const fromSpecies = c => { const sp = c.row.get("species") || samples[c.row.get("sampleId").trim().toLowerCase()]?.species || "";
-    return /^(any|n\/?a|)$/i.test(String(sp).trim()) ? null : detectOrg(sp) || String(sp).trim(); };
+  const named = sp => { sp = String(sp || "").trim(); return !sp || /^(any|n\/?a|tbd|\?+)$/i.test(sp) ? null : detectOrg(sp) || (/^[A-Z][a-z]*\.?\s+[a-z]{3,}/.test(sp) ? sp : null); };
   for (const c of S.runs) {
-    c.org = fromSpecies(c) || detectOrg(c.row.get("sampleDesc")) || detectOrg(c.row.get("sampleId"));
+    const id = c.row.get("sampleId"), look = id ? lookupSample(id) : {};
+    c.extraDesc = !c.row.get("sampleDesc") && look.desc ? look.desc : "";
+    c.org = named(c.row.get("species")) || detectOrg(c.row.get("sampleDesc")) || detectOrg(id) || look.org
+         || named(samples[id.trim().toLowerCase()]?.species);
     const b = baseId(c.row.get("sampleId")); if (c.org && b && c.org !== "Control") byBase[b] = byBase[b] || c.org;
   }
   for (const c of S.runs) if (!c.org) c.org = byBase[baseId(c.row.get("sampleId"))] || (c.planned && !c.row.get("sampleId") ? TBD : NOT_STATED);
@@ -639,7 +641,35 @@ const endMin = c => c.start == null ? null : c.start + runMin(c.inst);
    today only counts runs that can still start now and finish by the end of the day. */
 // the latest a run may finish: 7:30 PM, unless a Settings sheet says otherwise ("Latest finish")
 const dayEnd = i => (i && i.lastEnd != null ? i.lastEnd : S.settings.lastEnd ?? 1170);
+/* Lay a day out in run-length time slots (6:30, 9:00, 11:30, … for 2.5 h runs), up to the daily limit.
+   A cartridge takes the slot its start time falls in; whole slots that went by before it with nothing
+   loaded are "unused"; after the last cartridge, slots that can still start (from now, today) and finish
+   by the latest finish are "free", the rest "unused". Liquid handler runs are one batch: no time slots. */
+function slotLayout(i, d, cs, now = new Date()){
+  const today = midnight(now), run = runMin(i.name), end = dayEnd(i);
+  if (!activeOn(i, d) || i.batch) {
+    const left = activeOn(i, d) ? slotsLeft(i, d, cs, now) : 0;
+    return [...cs.map(c => ({ c })), ...Array.from({ length: Math.max(0, i.cap - cs.length) }, (_, n) => ({ e: n < left ? "free" : "gone" }))];
+  }
+  const nowMin = +d === +today ? now.getHours() * 60 + now.getMinutes() : d < today ? 1e9 : -1;
+  const out = []; let cursor = firstStartOf(i);
+  for (const c of cs.slice().sort((a, b) => (a.start ?? 0) - (b.start ?? 0))) {
+    const st = c.start ?? cursor;
+    for (let t = cursor; t + run <= st; t += run) out.push({ e: t < nowMin ? "gone" : "free", t });   // whole slots before it with nothing loaded
+    out.push({ c });
+    cursor = Math.max(cursor, st + run);
+  }
+  while (out.length < i.cap) {
+    const t = Math.max(cursor, nowMin > 0 && nowMin < 1e9 ? nowMin : cursor);
+    if (nowMin >= 1e9 || t + run > end) { out.push({ e: "gone", t: cursor }); cursor += run; continue; }
+    out.push({ e: "free", t }); cursor = t + run;
+  }
+  // more slots than the daily limit (gaps + cartridges): drop the earliest empty ones, keep every cartridge
+  for (let k = 0; out.length > Math.max(i.cap, cs.length) && k < out.length; ) { if (out[k].e) out.splice(k, 1); else k++; }
+  return out;
+}
 function slotsLeft(i, d, cs, now = new Date()){
+  if (!i.batch && activeOn(i, d) && d >= midnight(now)) return slotLayout(i, d, cs, now).filter(x => x.e === "free").length;
   const today = midnight(now);
   if (!activeOn(i, d) || d < today) return 0;
   const free = Math.max(0, i.cap - cs.length);
@@ -736,8 +766,8 @@ function bays(){
       if (!left) { const o = nextOpenDay(i, now); if (o) st += ` · next opening <b>${fmtDate(o.d)}</b>`; }
     }
     if (!off && i.retired) st += ` · leaving ${fmtDate(i.retired)}`;
-    const cells = Array.from({ length: Math.max(i.cap, mine.length) }, (_, n) => {
-      const c = mine[n]; if (!c) return `<span class="cell ${n - mine.length < left ? "" : "gone"}" title="${n - mine.length < left ? "Free" : "No longer available today"}"></span>`;
+    const cells = slotLayout(i, today, mine, now).map(({ c, e, t }) => {
+      if (!c) return e === "free" ? `<span class="cell" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="cell gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
       const s = status(c, now);
       return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
@@ -767,9 +797,8 @@ function calendar(){
     const lines = vInsts().filter(i => !S.hidden.has(i.name)).map(i => {
       const cs = carts.filter(c => c.inst === i.name);
       if (!cs.length) return "";
-      const left = slotsLeft(i, d, cs, now);
-      const slots = Array.from({ length: Math.max(i.cap, cs.length) }, (_, x) => {
-        const c = cs[x]; if (!c) return x - cs.length < left ? `<span class="slot" title="Free"></span>` : `<span class="slot gone" title="Not used"></span>`;
+      const slots = slotLayout(i, d, cs, now).map(({ c, e, t }) => {
+        if (!c) return e === "free" ? `<span class="slot" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="slot gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
         const s = status(c, now);
         return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
@@ -806,7 +835,7 @@ function openRun(id){
     <h2>${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "Cartridge"))}</h2>
     <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">${c.shifted ? "(estimated: not started yet, so moved to the next available time today)" : "(estimated from the day's order: no start time entered)"}</span>`
       : c.capt ? ` <span class="hint">(recorded automatically when Volume Loaded was entered${c.captWide ? `, sometime between ${fmtWhen(new Date(c.capt.from))} and ${fmtClock(c.capt.to)}: no admin dashboard was open to see it sooner` : ""})</span>` : ""}</p>
-    ${x.get("sampleDesc") ? `<p class="desc">${esc(x.get("sampleDesc"))}</p>` : ""}
+    ${x.get("sampleDesc") || c.extraDesc ? `<p class="desc">${esc(x.get("sampleDesc") || c.extraDesc)}${!x.get("sampleDesc") ? ` <span class="hint">(from the Master Tracking Sheet's sample tabs)</span>` : ""}</p>` : ""}
     <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <div class="actions"><button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
   $("#run-close").onclick = () => dlg.close();
@@ -847,7 +876,7 @@ function cartCard(c, { highlight, showDate } = {}){
     ${showDate ? `<button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date, {weekday:"short", day:"numeric", month:"short", year:"numeric"})}</button>` : ""}
     <div class="run-h"><span class="time">${span(c)}</span><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong>
       <span class="pill ${st}">${st}${c.planned && c.row.priority ? " · priority " + esc(c.row.priority) : ""}</span>${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}${c.late && status(c) !== "Completed" ? `<span class="pill Late">ends after ${fmtTime(dayEnd(i) % 1440)}</span>` : ""}</div>
-    <div class="samp">${orgChip(c)} ${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "—"))}${x.get("sampleDesc") ? ` <span>${esc(x.get("sampleDesc"))}</span>` : ""}</div>
+    <div class="samp">${orgChip(c)} ${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "—"))}${x.get("sampleDesc") || c.extraDesc ? ` <span>${esc(x.get("sampleDesc") || c.extraDesc)}</span>` : ""}</div>
     ${bits ? `<div class="meta">${bits}</div>` : ""}
     <details><summary>All details (lots, layout, notes)</summary><dl>${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
   </div>`;
@@ -1265,10 +1294,40 @@ async function readFile(file){
   if (hr < 0) throw new Error(`Couldn't find the run table in "${name}". It needs a header row with "Date" and "Instrument" columns.`);
   const keep = [];
   for (let r = hr; r < values.length; r++) if (r === hr || values[r].some(v => v !== "" && v != null)) keep.push(r);
-  S.src = { sheet: name, values: keep.map(r => values[r]), text: keep.map(r => text[r]), settings: setValues, fileName: file.name, savedAt: file.lastModified };
+  S.src = { sheet: name, values: keep.map(r => values[r]), text: keep.map(r => text[r]), settings: setValues, fileName: file.name, savedAt: file.lastModified,
+            samples: sampleTable(wb, [name, setName]) };
   S.viewer = false;
   rebuild();
   S.fileName = file.name; S.fileTime = new Date(file.lastModified); S.fileMod = file.lastModified; S.error = null; S.viewer = false;
+}
+/* Every other tab of the Master Tracking Sheet that has a "Sample ID" column (Sample Extraction, PCR, PCR Analysis
+   Support…) tells us what each sample is: an "Organism"/"Species" column if there is one, otherwise the organism
+   named in its description. Used to colour and describe cartridges whose own row doesn't say. */
+function sampleTable(wb, skip){
+  const out = {};
+  for (const n of wb.SheetNames) {
+    if (skip.includes(n)) continue;
+    const v = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+    let hr = -1; for (let r = 0; r < Math.min(v.length, 10); r++) if ((v[r] || []).some(h => norm(h) === "sampleid")) { hr = r; break; }
+    if (hr < 0) continue;
+    const H = v[hr].map(norm), ci = H.indexOf("sampleid"), cd = H.findIndex(h => h === "sampledescription" || h === "description"),
+          co = H.findIndex(h => h === "organism" || h === "species" || h === "samplespecies");
+    for (let r = hr + 1; r < v.length; r++) {
+      const id = looseText(v[r][ci]); if (!id) continue;
+      const desc = cd >= 0 ? String(v[r][cd] || "").replace(/\u200b/g, "").trim() : "", org = (co >= 0 && detectOrg(v[r][co])) || detectOrg(desc) || null;
+      const cur = out[id] || (out[id] = {});
+      if (org && !cur.o) cur.o = org;
+      if (desc && !cur.d) cur.d = desc.slice(0, 300);
+    }
+  }
+  return out;
+}
+// ALP0026_EXT1_PCR1_DIG → ALP0026_EXT1_PCR1 → ALP0026_EXT1 → ALP0026 (each without punctuation, as stored)
+const idChain = id => { const p = String(id || "").trim().split(/[_\s]+/).filter(Boolean); return p.map((_, k) => looseText(p.slice(0, p.length - k).join("_"))); };
+function lookupSample(id){
+  const T = S.src?.samples || {}; let org = null, desc = null;
+  for (const k of idChain(id)) { const e = T[k]; if (!e) continue; org = org || e.o; desc = desc || e.d; if (org && desc) break; }
+  return { org, desc };
 }
 function rebuild(){
   if (!S.src) return;
