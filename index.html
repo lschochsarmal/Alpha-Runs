@@ -467,8 +467,11 @@ function ingest(values, text, settings){
   const insts = settings.instruments.slice();
   for (const i of lhSet?.instruments || []) if (!insts.some(x => x.name === i.name))
     insts.push({ ...i, runHours: lhSet.runHours, firstStart: lhSet.firstStart });
-  for (const m of S.planData?.machines || []) if (!insts.some(i => i.name === m.name))
-    insts.push({ name: m.name, cap: m.cap || 4, from: excelDate(m.from), retired: null, color: null });
+  for (const m of S.planData?.machines || []) {
+    const have = insts.find(i => i.name === m.name);
+    if (!have) insts.push({ name: m.name, cap: m.cap || 4, from: excelDate(m.from), retired: excelDate(m.retired), color: null });
+    else { have.from = have.from || excelDate(m.from); have.retired = have.retired || excelDate(m.retired); }   // a Settings sheet wins; the plan fills gaps
+  }
   for (const row of S.rows) if (!insts.some(i => i.name.toLowerCase() === row.inst.toLowerCase()))
     insts.push(isLH(row.inst) ? { name: row.inst, cap: 6, batch: true, runHours: lhSet?.runHours, firstStart: lhSet?.firstStart, from: null, retired: null, color: null }
                               : { name: row.inst, cap: 4, from: null, retired: null, color: null });
@@ -1333,13 +1336,15 @@ function parsePlan(wb, file){
     out.rows.push({ date: iso(val(row, "date")), machine: String(val(row, "machine")).trim(), slot: val(row, "slot"), target: String(val(row, "target") ?? "").trim(),
       status: String(val(row, "status")).trim(), lot: String(val(row, "lot") ?? ""), operator: String(val(row, "operator") ?? ""), notes: String(val(row, "notes") ?? "") });
   }
-  // the "Machines" table above the plan: Machine | Runs/day | Online date
+  // the "Machines" table above the plan: Machine | Runs/day | Online date | Retired on (optional; also "Offline date", "Shipped", "Leaving")
   for (let r = 0; r < hr; r++) {
     const row = rows[r] || [], m = row.findIndex((x, i) => norm(x) === "machine" && norm(row[i + 1]).startsWith("runs"));
     if (m < 0) continue;
+    const near = row.slice(m, m + 8).map(norm), at = (...ks) => { const i = near.findIndex(h => ks.some(k => h.startsWith(k))); return i >= 0 ? m + i : -1; };
+    const cRuns = at("runs"), cOn = at("online", "inservice", "available"), cOff = at("retired", "offline", "shipped", "removed", "leaving", "outofservice");
     for (let k = r + 1; k < hr; k++) {
       const nm = String(rows[k]?.[m] ?? "").trim(); if (!nm || nm.length > 30) break;
-      out.machines.push({ name: canon(nm), cap: +rows[k][m + 1] || 4, from: iso(rows[k][m + 2]) });
+      out.machines.push({ name: canon(nm), cap: +rows[k][cRuns] || 4, from: cOn >= 0 ? iso(rows[k][cOn]) : "", retired: cOff >= 0 ? iso(rows[k][cOff]) : "" });
     }
     break;
   }
@@ -1347,7 +1352,7 @@ function parsePlan(wb, file){
   const want = { cartridgesonhand: "onHand", schedulednotyetrun: "scheduled", lefttoschedule: "left", stockrunsouton: "runsOut", cartridgesreceived: "received" }, st = {};
   for (let r = 0; r < hr; r++) (rows[r] || []).forEach((x, i) => {
     const k = want[norm(x)]; if (!k) return;
-    const v = (rows[r].slice(i + 1).find(y => y !== "" && y != null));
+    const v = [rows[r][i + 1], rows[r][i + 2]].find(y => y !== "" && y != null);   // the value sits right next to its label
     st[k] = k === "runsOut" ? iso(v) : v;
   });
   if (Object.keys(st).length) out.stock = st;
