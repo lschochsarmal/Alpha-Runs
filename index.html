@@ -75,6 +75,7 @@ footer{display:flex;justify-content:flex-end;margin-top:28px;font:500 11px/1 var
 .search input{width:210px;padding:8px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--panel)}
 .btn{border:1px solid var(--rule);background:var(--panel);padding:7px 12px;border-radius:6px}
 .btn:hover{border-color:var(--ink-3)}
+a.btn{text-decoration:none;color:var(--teal);font-weight:600;display:inline-block}
 .btn.primary{background:var(--teal);border-color:var(--teal);color:#fff}
 .btn.primary:hover{background:var(--teal-deep);border-color:var(--teal-deep)}
 .btn.ghost{border-color:transparent;background:transparent}
@@ -133,6 +134,11 @@ aside .todaynotes h3{font-size:16px}
 .batchrun table.carts td{padding:5px 4px;vertical-align:middle}
 .batchrun tr[data-run]{cursor:pointer} .batchrun tr[data-run]:hover{background:var(--paper)}
 .batchrun td.pos{color:var(--ink-3);width:18px;font:500 12px var(--cond)} .batchrun td.sid{font-weight:600;overflow-wrap:anywhere} .batchrun td.qc{color:var(--ink-2);text-align:right}
+.reqmark{font:500 11px/1.2 var(--cond);border:1.5px dashed var(--running);background:#FFF8E6;color:#6B4A00;border-radius:4px;padding:2px 5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reqmark.Approved{border-style:solid}
+.mini.req{cursor:pointer;grid-template-columns:78px 74px 26px 1fr} .mini.req:hover{background:var(--paper)}
+.mini .warn{color:var(--danger);font-weight:600}
+.pill.Pending{background:#FFF1CC;color:#6B4A00} .pill.Approved{background:#E2F2E9;color:var(--teal-deep)} .pill.Declined{background:var(--rule-2);color:var(--ink-3)}
 .sheetrow{display:flex;gap:14px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule-2);padding:12px 0}
 .sheetrow .st{font-size:12px;color:var(--teal);margin-top:2px} .sheetrow .note{margin:2px 0 0}
 .sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
@@ -647,9 +653,10 @@ function render(){
       <div class="brand"><img src="${LOGO}" alt="Sarmal — New Era Genomics"><span class="bar"></span><div><h1>${VIEWS[curView()].title}</h1><div class="srcline">${src}</div></div></div>
       ${hasLH() ? `<nav class="viewtabs" aria-label="Instrument group">${Object.entries(VIEWS).map(([k, v]) => `<button data-view="${k}" aria-pressed="${curView() === k}">${v.tab}</button>`).join("")}</nav>` : ""}
       <span class="spacer"></span>
+      ${(S.formUrl || store.get("formUrl")) && curView() === "alpha" ? `<a class="btn" href="${esc(S.formUrl || store.get("formUrl"))}" target="_blank" rel="noopener">Request time</a>` : ""}
       <div class="search"><input id="q" type="search" placeholder="Find a sample, organism or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
       ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
-      ${S.fileName && !S.viewer ? `<button class="btn" id="sheets">${Object.values(S.ex).some(x => x.pending && !x.handle) ? "Sheets · needs OK" : `Sheets (${1 + !!S.planData + !!S.lhData})`}</button><button class="btn primary" id="share">Share with team</button>` : ""}
+      ${S.fileName && !S.viewer ? `<button class="btn" id="sheets">${Object.values(S.ex).some(x => x.pending && !x.handle) ? "Sheets · needs OK" : `Sheets (${1 + !!S.planData + !!S.lhData + !!S.reqData})`}</button><button class="btn primary" id="share">Share with team</button>` : ""}
       ${S.viewer ? `<button class="btn ghost" id="asadmin" title="Admins: open the run log to update this dashboard">Admin</button>` : ""}
       ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
@@ -727,7 +734,7 @@ function calendar(){
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
-    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${noteMark(k)}</button>`;
+    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${reqMarks(k)}${noteMark(k)}</button>`;
   }
   const monthCarts = S.runs.filter(c => inView(c) && c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear()).length;
   return `
@@ -815,6 +822,61 @@ function batchCard(cs){
     <table class="carts"><tbody>${cs.map((c, n) => `<tr data-run="${c.id}" tabindex="0" title="Show details"><td class="pos">${esc(c.row.get("position") || n + 1)}</td><td>${orgChip(c)}</td>
       <td class="sid">${esc(c.row.get("sampleId") || "—")}</td><td class="qc">${esc(c.row.get("qc"))}</td></tr>`).join("")}</tbody></table></div>`;
 }
+/* ---------- time requests (Alpha only) ---------- */
+function requests(){
+  const R = S.reqData?.rows || []; if (!R.length) return [];
+  const known = new Set([...S.rows.map(r => looseText(r.get("sampleId"))), ...(S.planData?.rows || []).map(p => looseText(p.target))].filter(Boolean));
+  const today = midnight(new Date());
+  return R.map((q, i) => {
+    const d = q.date ? new Date(q.date + "T00:00") : null;
+    const auto = q.samples.length && q.samples.every(x => known.has(looseText(x)));
+    const st = auto ? "Scheduled" : /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes/i.test(q.status) ? "Approved" : "Pending";
+    return { ...q, i, d, st, auto };
+  });
+}
+const openReqs = () => { const today = midnight(new Date());
+  return requests().filter(q => (q.st === "Pending" || q.st === "Approved") && (!q.d || q.d >= addDays(today, -7))).sort((a, b) => (a.d || 0) - (b.d || 0)); };
+function dayFree(d, instName){
+  const today = midnight(new Date()), k = dkey(d);
+  const ins = vInsts().filter(i => !i.batch && activeOn(i, d) && (!instName || i.name === instName));
+  return ins.reduce((n, i) => n + slotsLeft(i, d, (S.byDay.get(k) || []).filter(c => c.inst === i.name)), 0);
+}
+function reqFit(q){
+  if (!q.d) return "";
+  const pref = /^(ax|alpha)/i.test(q.inst) ? canon(q.inst) : null, free = dayFree(q.d, pref);
+  return free >= (q.count || 1) ? "" : free ? `only ${free} slot${free > 1 ? "s" : ""} free${pref ? " on " + shortName(pref) : ""}` : `day full${pref ? " on " + shortName(pref) : ""}`;
+}
+function reqMarks(k){
+  if (curView() !== "alpha") return "";
+  const qs = openReqs().filter(q => q.date === k); if (!qs.length) return "";
+  return qs.map(q => `<span class="reqmark ${q.st}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""}">⧗ ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`).join("");
+}
+function reqList(){
+  if (curView() !== "alpha" || !S.reqData) return "";
+  const qs = openReqs();
+  return `<h3 style="margin-top:6px">Time requests</h3>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
+    return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong>
+      <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}${fit ? ` · <b class="warn">${fit}</b>` : ""}</span></div>`; }).join("")
+    : `<div class="empty">No open requests.</div>`}<div style="height:14px"></div>`;
+}
+function openRequest(i){
+  const q = requests().find(x => x.i === i); if (!q) return;
+  const dlg = $("#run"), fit = reqFit(q);
+  const rows = [["Requested by", q.name], ["Submitted", q.submitted ? new Date(q.submitted).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""],
+    ["Cartridges", q.count], ["Preferred instrument", q.inst], ["Latest acceptable date", q.latest ? fmtDate(new Date(q.latest + "T00:00")) : ""],
+    ["Sample IDs", q.samples.join(", ")], ["Organism", q.org], ["Run purpose", q.purpose], ["Notes", q.notes], ["Status (in the sheet)", q.status], ["Admin notes", q.admin]].filter(([, v]) => v !== "" && v != null);
+  dlg.innerHTML = `<div class="dlg runbox" style="--o:var(--running)">
+    <div class="run-top"><span class="pill ${q.st}">${q.st}${q.auto ? " · found in the tracking sheet" : ""}</span>${fit ? `<span class="pill Over">${fit}</span>` : ""}</div>
+    <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
+    ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
+    <dl class="all">${rows.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    <p class="note" style="font-size:12px;color:var(--ink-2);margin-top:12px">To book it, add the cartridges to the Master Tracking Sheet. The request then shows as Scheduled here. To approve or decline, type it in a "Status" column of the form's Excel file.</p>
+    <div class="actions">${q.d ? `<button class="btn" id="req-day">See that day</button>` : ""}<button class="btn primary" id="req-close">Close</button></div></div>`;
+  $("#req-close").onclick = () => dlg.close();
+  const rd = $("#req-day"); if (rd) rd.onclick = () => { dlg.close(); jumpTo(q.date); };
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+}
 function side(){
   const now = new Date();
   if (S.query) {
@@ -829,6 +891,7 @@ function side(){
     return `<h3>${fmtDate(d, {weekday:"long", day:"numeric", month:"long", year:"numeric"})}</h3>
       <div class="sub">${carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""} run or scheduled` : "Nothing run or scheduled"} · <button class="linkish" id="back">Back to overview</button></div>
       ${notesBlock(S.selected)}
+      ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
       ${groups.map(g => `<h4 class="ihead" style="--c:${g.i.color}">${esc(g.i.name)} <span>${g.on ? `${g.cs.length} of ${g.i.cap}` : "not in service"}</span></h4>
         ${g.i.batch && g.cs.length ? batchCard(g.cs) : g.cs.map(c => cartCard(c)).join("") || `<div class="empty">No cartridges.</div>`}`).join("")}`;
   }
@@ -842,7 +905,7 @@ function side(){
   const recent = group(S.runs.filter(c => inView(c) && status(c, now) === "Completed").reverse()).slice(0, 6);
   const row = ({ c, n }) => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${instOf(c.inst)?.batch ? `run of ${n} cartridge${n > 1 ? "s" : ""}` : esc(label(c))}</span></div>`;
   const liveHtml = curView() === "lh" ? Object.values(live.reduce((a, c) => ((a[c.inst] = a[c.inst] || []).push(c), a), {})).map(batchCard).join("") : live.map(c => cartCard(c)).join("");
-  return `${todayNotes()}${live.length ? `<h3>Running now</h3>${liveHtml}<div style="height:14px"></div>` : ""}
+  return `${todayNotes()}${reqList()}${live.length ? `<h3>Running now</h3>${liveHtml}<div style="height:14px"></div>` : ""}
     <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled yet.</div>`}
     <h3 style="margin-top:18px">Recently completed</h3>${recent.map(row).join("") || `<div class="empty">No completed cartridges yet.</div>`}
     <p class="source" style="margin-top:16px">Click any day to see exactly what ran on it.</p>`;
@@ -855,6 +918,7 @@ function wire(isAdmin){
   $("#tod").onclick = () => jumpTo(dkey(new Date()));
   document.querySelectorAll(".day").forEach(b => b.onclick = e => {
     const r = e.target.closest("[data-run]"); if (r) return openRun(+r.dataset.run);
+    const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -873,6 +937,7 @@ function wire(isAdmin){
   document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
 }
 function wireSide(){
+  document.querySelectorAll("#side [data-req]").forEach(r => { r.onclick = () => openRequest(+r.dataset.req); r.onkeydown = e => { if (e.key === "Enter") openRequest(+r.dataset.req); }; });
   document.querySelectorAll("#side tr[data-run]").forEach(r => { r.onclick = () => openRun(+r.dataset.run); r.onkeydown = e => { if (e.key === "Enter") openRun(+r.dataset.run); }; });
   wireNotes($("#side"));
   document.querySelectorAll("#side [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
@@ -1109,7 +1174,7 @@ function rebuild(){
   if (!S.src) return;
   ingest(S.src.values, S.src.text, parseSettings(S.src.settings ? { values: S.src.settings } : null));
   if (!S.viewer && !S.demo && detectStarts()) buildRuns();
-  S.payload = { ...S.src, plan: S.planData || null, lh: S.lhData || null, starts: S.starts || {} };
+  S.payload = { ...S.src, plan: S.planData || null, lh: S.lhData || null, starts: S.starts || {}, req: S.reqData || null, formUrl: store.get("formUrl") || null };
 }
 
 /* =========================  run starts from "Volume Loaded"  =========================
@@ -1222,9 +1287,10 @@ function parsePlan(wb, file){
 }
 const EXTRA = {
   plan: { label: "Plan sheet", parse: (wb, f) => parsePlan(wb, f), set: d => S.planData = d, get: () => S.planData },
-  lh:   { label: "Liquid handler sheet", parse: (wb, f) => parseLH(wb, f), set: d => S.lhData = d, get: () => S.lhData }
+  lh:   { label: "Liquid handler sheet", parse: (wb, f) => parseLH(wb, f), set: d => S.lhData = d, get: () => S.lhData },
+  req:  { label: "Time requests sheet", parse: (wb, f) => parseRequests(wb, f), set: d => S.reqData = d, get: () => S.reqData }
 };
-S.ex = { plan: {}, lh: {} };     // per sheet: handle, pending (needs a click to re-allow), mod
+S.ex = { plan: {}, lh: {}, req: {} };     // per sheet: handle, pending (needs a click to re-allow), mod
 function parseLH(wb, f){
   const rows = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
   const name = wb.SheetNames.find(n => !/settings|read ?me/i.test(n) && headerRow(rows(n)) >= 0);
@@ -1233,6 +1299,32 @@ function parseLH(wb, f){
   const keep = []; for (let r = hr; r < values.length; r++) if (r === hr || values[r].some(v => v !== "" && v != null)) keep.push(r);
   const setName = wb.SheetNames.find(n => /^settings$/i.test(n.trim()));
   return { sheet: name, values: keep.map(r => values[r]), text: keep.map(r => text[r]), settings: setName ? rows(setName) : null, fileName: f.name, savedAt: f.lastModified };
+}
+/* Microsoft Forms "Open in Excel" workbook: ID | Start time | Completion time | Email | Name | <one column per question> …
+   Columns are found by their question titles; admins can add "Status" and "Admin notes" columns on the right. */
+function parseRequests(wb, f){
+  const rows = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
+  let name = null, v = null, hr = -1;
+  for (const n of wb.SheetNames) { const x = rows(n); for (let r = 0; r < Math.min(x.length, 10); r++) if ((x[r] || []).some(h => norm(h).startsWith("requesteddate"))) { name = n; v = x; hr = r; break; } if (name) break; }
+  if (!name) throw new Error(`Couldn't find the form answers in ${f.name}. It needs a "Requested date" column (the form's question title).`);
+  const H = v[hr].map(norm), col = (...ks) => H.findIndex(h => ks.some(k => h.startsWith(k)));
+  const c = { id: col("id"), submitted: col("completiontime"), email: col("email"), name: H.findIndex(h => h === "name" || h === "yourname"),
+    date: col("requesteddate"), count: col("numberofcartridges", "cartridges"), inst: col("preferredinstrument", "instrument"), samples: col("sampleid"),
+    org: col("organism"), desc: col("sampledescription", "description"), purpose: col("runpurpose", "purpose"), latest: col("latest", "ifnot"),
+    notes: H.findIndex(h => h === "notes" || h === "anythingelse" || h.startsWith("notes")), status: col("status"), admin: col("adminnotes") };
+  const g = (row, k) => c[k] >= 0 ? row[c[k]] : "";
+  const iso = x => { const d = typeof x === "number" ? excelDate(x) : x ? new Date(x) : null; return d && !isNaN(d) ? dkey(midnight(d)) : ""; };
+  const out = [];
+  for (let r = hr + 1; r < v.length; r++) {
+    const row = v[r]; if (!g(row, "date") && !g(row, "samples")) continue;
+    const sub = g(row, "submitted"), subT = typeof sub === "number" ? +excelDate(sub) + Math.round((sub % 1) * DAY) : sub ? +new Date(sub) : null;
+    out.push({ id: String(g(row, "id") || r), submitted: subT && !isNaN(subT) ? subT : null, name: String(g(row, "name") || g(row, "email") || "").trim(),
+      date: iso(g(row, "date")), count: parseInt(g(row, "count"), 10) || null, inst: String(g(row, "inst") || "").trim(),
+      samples: String(g(row, "samples") || "").split(/[\n,;]+/).map(x => x.trim()).filter(Boolean),
+      org: String(g(row, "org") || "").replace(/;+$/, "").replace(/;/g, ", "), desc: String(g(row, "desc") || ""), purpose: String(g(row, "purpose") || ""),
+      latest: iso(g(row, "latest")), notes: String(g(row, "notes") || ""), status: String(g(row, "status") || "").trim(), admin: String(g(row, "admin") || "") });
+  }
+  return { fileName: f.name, savedAt: f.lastModified, rows: out };
 }
 async function readExtraFile(kind, f){
   await loadXLSX();
@@ -1285,9 +1377,13 @@ function openSheets(){
     <p class="note">The workbooks this dashboard reads from your synced SharePoint folder. Changes to any of them show up (and publish) automatically.</p>
     ${row("Tracking sheet", "Instrument runs that happened or are booked (Master Tracking Sheet → On Instrument Runs).", `✓ ${esc(S.fileName || "")} · last saved ${fmtWhen(S.fileTime)}`, `<button class="btn" id="sh-track">Change</button>`)}
     ${row("Plan sheet", "Planned runs, machines and cartridge stock (Sample Prioritization → Alpha Run Weekly Plan).", ex("plan"), exBtns("plan"))}
+    ${row("Time requests", `Answers from the Alpha time request form (Microsoft Forms → Open in Excel).
+        <label style="display:block;margin-top:6px">Form link, for the <b>Request time</b> button: <input id="formurl" value="${esc(store.get("formUrl") || "")}" placeholder="https://forms.office.com/…" style="width:100%;border:1px solid var(--rule);border-radius:5px;padding:5px 7px"></label>`,
+        ex("req"), exBtns("req"))}
     ${row("Liquid handler sheet", "Liquid handler runs: up to 6 cartridges in one run a day (Liquid_Handler_Runs.xlsx).", ex("lh"), exBtns("lh"))}
     <div class="actions"><button class="btn primary" data-close>Done</button></div></div>`;
   dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  $("#formurl").onchange = e => { const v = e.target.value.trim(); store.set("formUrl", /^https:\/\//.test(v) ? v : null); rebuild(); autoPublish(); render(); };
   $("#sh-track").onclick = () => { dlg.close(); pickFile(); };
   dlg.querySelectorAll("[data-ex-pick]").forEach(b => b.onclick = () => pickExtra(b.dataset.exPick));
   dlg.querySelectorAll("[data-ex-re]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.exRe));
@@ -1500,7 +1596,8 @@ async function fetchPublished(){
 async function loadPublished(box){
   const p = JSON.parse(await decrypt(box, store.get("key")));
   CONFIG.runSheet = p.sheet || CONFIG.runSheet;
-  S.planData = p.plan || null; S.lhData = p.lh || null; S.starts = p.starts || {}; delete p.plan; delete p.lh; delete p.starts; S.src = p;
+  S.planData = p.plan || null; S.lhData = p.lh || null; S.starts = p.starts || {}; S.reqData = p.req || null; S.formUrl = p.formUrl || null;
+  delete p.plan; delete p.lh; delete p.starts; delete p.req; delete p.formUrl; S.src = p;
   S.viewer = true;
   rebuild(); S.fileName = p.fileName; S.fileTime = new Date(p.savedAt); S.pubAt = box.publishedAt; S.error = null;
 }
