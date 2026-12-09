@@ -157,6 +157,8 @@ aside .todaynotes h3{font-size:16px}
 .bay .lots span{background:var(--paper);border:1px solid var(--rule-2);border-radius:10px;padding:2px 8px;color:var(--ink-2)}
 .bay .lots span.due{border-style:dashed;background:#fff}
 .bay .lots b{color:var(--ink);font-weight:600}
+.bay .lots span.over{border-color:var(--danger);background:#FBE9E6;color:#7A2414} .bay .lots em{font-style:normal;font-weight:600}
+.stockwarn{margin-top:4px;color:#7A2414}
 .bay h2{margin:0;font:600 16px/1.2 var(--font)}
 .bay .state{font-size:12px;color:var(--ink-2);grid-column:1/-1}
 .bay .state b{color:var(--ink)}
@@ -803,22 +805,36 @@ function bays(){
 function stockCard(){
   const st = S.planData?.stock; if (!st) return "";
   const out = excelDate(st.runsOut), n = v => v === "" || v == null ? "—" : esc(v), today = midnight(new Date());
-  // with a cartridge log, "on hand" is only the lots that have arrived; lots due later are listed as arriving
-  const lots = (st.lots || []).filter(l => l.qty || l.left), here = lots.filter(l => !l.date || new Date(l.date + "T00:00") <= today), coming = lots.filter(l => !here.includes(l));
-  const onHand = lots.length ? here.reduce((t, l) => t + Math.max(0, l.left), 0) : st.onHand;
-  const lotLines = lots.length ? `<div class="lots">${here.filter(l => l.left > 0 || here.length === 1).map(l => `<span><b>${esc(l.lot)}</b> ${l.left} left</span>`).join("")}${here.length && !here.some(l => l.left > 0) ? `<span>All arrived lots used up</span>` : ""}
-      ${coming.sort((a, b) => a.date.localeCompare(b.date)).map(l => `<span class="due"><b>${esc(l.lot)}</b> ${l.qty} arriving ${+new Date(l.date + "T00:00") === +addDays(today, 1) ? "tomorrow" : fmtDate(new Date(l.date + "T00:00"))}</span>`).join("")}</div>` : "";
-    // scheduled, not yet run: the sheet's figure, or counted from the plan rows if Excel hasn't saved it
-  const sched = st.scheduled !== "" && st.scheduled != null ? +st.scheduled || 0 : (S.planData.rows || []).filter(x => /plan|sched/i.test(x.status) && x.date >= dkey(today)).length;
-  const inc = coming.reduce((t, l) => t + l.qty, 0), leftNow = (+onHand || 0) - sched;
-  const leftTxt = !lots.length ? `${n(st.left)} left to schedule`
-    : !coming.length ? `${leftNow} left to schedule`
-    : leftNow >= 0 ? `${leftNow} left to schedule now, ${leftNow + inc} once ${coming.map(l => esc(l.lot)).join(" and ")} arrive${coming.length > 1 ? "" : "s"}`
-    : `${-leftNow} more scheduled than on hand until ${coming.map(l => esc(l.lot)).join(" and ")} arrive${coming.length > 1 ? "" : "s"} (${leftNow + inc} left after)`;
+  const lots = (st.lots || []).filter(l => l.qty || l.left).map(l => ({ ...l }));   // copies: the counts below aren't published
+  if (!lots.length) return `<div class="bay stock" style="--c:var(--ink-3)">
+    <h2>Cartridges</h2><div class="big">${n(st.onHand)}<span> on hand</span></div>
+    <div class="state">${n(st.scheduled)} scheduled · ${n(st.left)} left to schedule${out ? `<br>Stock runs out <b>${fmtDate(out)}</b>` : ""}</div></div>`;
+  /* With a cartridge log: "on hand" is only the lots that have arrived. Each planned run that isn't done yet
+     (plan sheet Status Planned/Scheduled, today or later) counts against the lot in its Cartridge Lot column. */
+  const arrive = l => l.date ? new Date(l.date + "T00:00") : null;
+  const here = l => !l.date || arrive(l) <= today;
+  const upcoming = (S.planData.rows || []).filter(x => /plan|sched/i.test(x.status) && x.date >= dkey(today));
+  const lotOf = x => lots.find(l => looseText(l.lot) === looseText(x.lot));
+  for (const l of lots) { l.plans = upcoming.filter(x => lotOf(x) === l); l.free = (here(l) ? l.left : l.qty) - l.plans.length;
+    l.early = l.date ? l.plans.filter(x => x.date < l.date) : []; }
+  const noLot = upcoming.filter(x => !String(x.lot || "").trim()), unknown = upcoming.filter(x => String(x.lot || "").trim() && !lotOf(x));
+  const onHand = lots.filter(here).reduce((t, l) => t + Math.max(0, l.left), 0);
+  const leftAll = lots.reduce((t, l) => t + l.free, 0) - noLot.length - unknown.length;
+  const when = l => +arrive(l) === +addDays(today, 1) ? "tomorrow" : +arrive(l) === +today ? "today" : fmtDate(arrive(l));
+  const chips = lots.filter(l => here(l) ? l.left > 0 || l.plans.length : true).sort((a, b) => (a.date || "").localeCompare(b.date || "")).map(l => {
+    const over = l.free < 0;
+    return `<span class="${here(l) ? "" : "due"}${over ? " over" : ""}" title="${l.plans.length} planned run${l.plans.length === 1 ? "" : "s"} use this lot${over ? `: ${-l.free} more than it has` : `, ${l.free} still free`}">
+      <b>${esc(l.lot)}</b> ${here(l) ? `${l.left} left` : `${l.qty} arriving ${when(l)}`} · ${l.plans.length} planned${over ? ` · <em>${-l.free} short</em>` : ""}</span>`; }).join("");
+  const warn = [
+    ...lots.filter(l => l.free < 0).map(l => `${esc(l.lot)} has ${-l.free} more run${l.free === -1 ? "" : "s"} planned than cartridges`),
+    ...lots.filter(l => l.early.length).map(l => `${l.early.length} run${l.early.length > 1 ? "s" : ""} on ${esc(l.lot)} planned before it arrives (${[...new Set(l.early.map(x => fmtDate(new Date(x.date + "T00:00"))))].join(", ")})`),
+    unknown.length ? `${unknown.length} planned on lot${new Set(unknown.map(x => x.lot)).size > 1 ? "s" : ""} ${[...new Set(unknown.map(x => esc(x.lot)))].join(", ")}, not in the cartridge log` : "",
+    noLot.length ? `${noLot.length} planned run${noLot.length > 1 ? "s have" : " has"} no lot yet` : ""].filter(Boolean);
   return `<div class="bay stock" style="--c:var(--ink-3)">
-    <h2>Cartridges</h2><div class="big">${n(onHand)}<span> on hand</span></div>
-    ${lotLines}
-    <div class="state">${n(sched)} scheduled · ${leftTxt}${out ? `<br>Stock runs out <b>${fmtDate(out)}</b>${coming.length ? " if the incoming lots arrive on time" : ""}` : ""}</div></div>`;
+    <h2>Cartridges</h2><div class="big">${onHand}<span> on hand</span></div>
+    <div class="lots">${chips}</div>
+    <div class="state">${upcoming.length} scheduled · ${leftAll >= 0 ? `${leftAll} left to schedule` : `${-leftAll} more planned than you'll have`}${lots.some(l => !here(l)) ? " (incoming lots included)" : ""}
+      ${warn.length ? `<div class="stockwarn">${warn.map(w => `<div>⚠ ${w}</div>`).join("")}</div>` : ""}</div></div>`;
 }
 
 function calendar(){
