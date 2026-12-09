@@ -153,6 +153,10 @@ aside .todaynotes h3{font-size:16px}
 .sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
+.bay .lots{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 6px;font-size:12px}
+.bay .lots span{background:var(--paper);border:1px solid var(--rule-2);border-radius:10px;padding:2px 8px;color:var(--ink-2)}
+.bay .lots span.due{border-style:dashed;background:#fff}
+.bay .lots b{color:var(--ink);font-weight:600}
 .bay h2{margin:0;font:600 16px/1.2 var(--font)}
 .bay .state{font-size:12px;color:var(--ink-2);grid-column:1/-1}
 .bay .state b{color:var(--ink)}
@@ -798,10 +802,23 @@ function bays(){
 }
 function stockCard(){
   const st = S.planData?.stock; if (!st) return "";
-  const out = excelDate(st.runsOut), n = v => v === "" || v == null ? "—" : esc(v);
+  const out = excelDate(st.runsOut), n = v => v === "" || v == null ? "—" : esc(v), today = midnight(new Date());
+  // with a cartridge log, "on hand" is only the lots that have arrived; lots due later are listed as arriving
+  const lots = (st.lots || []).filter(l => l.qty || l.left), here = lots.filter(l => !l.date || new Date(l.date + "T00:00") <= today), coming = lots.filter(l => !here.includes(l));
+  const onHand = lots.length ? here.reduce((t, l) => t + Math.max(0, l.left), 0) : st.onHand;
+  const lotLines = lots.length ? `<div class="lots">${here.filter(l => l.left > 0 || here.length === 1).map(l => `<span><b>${esc(l.lot)}</b> ${l.left} left</span>`).join("")}${here.length && !here.some(l => l.left > 0) ? `<span>All arrived lots used up</span>` : ""}
+      ${coming.sort((a, b) => a.date.localeCompare(b.date)).map(l => `<span class="due"><b>${esc(l.lot)}</b> ${l.qty} arriving ${+new Date(l.date + "T00:00") === +addDays(today, 1) ? "tomorrow" : fmtDate(new Date(l.date + "T00:00"))}</span>`).join("")}</div>` : "";
+    // scheduled, not yet run: the sheet's figure, or counted from the plan rows if Excel hasn't saved it
+  const sched = st.scheduled !== "" && st.scheduled != null ? +st.scheduled || 0 : (S.planData.rows || []).filter(x => /plan|sched/i.test(x.status) && x.date >= dkey(today)).length;
+  const inc = coming.reduce((t, l) => t + l.qty, 0), leftNow = (+onHand || 0) - sched;
+  const leftTxt = !lots.length ? `${n(st.left)} left to schedule`
+    : !coming.length ? `${leftNow} left to schedule`
+    : leftNow >= 0 ? `${leftNow} left to schedule now, ${leftNow + inc} once ${coming.map(l => esc(l.lot)).join(" and ")} arrive${coming.length > 1 ? "" : "s"}`
+    : `${-leftNow} more scheduled than on hand until ${coming.map(l => esc(l.lot)).join(" and ")} arrive${coming.length > 1 ? "" : "s"} (${leftNow + inc} left after)`;
   return `<div class="bay stock" style="--c:var(--ink-3)">
-    <h2>Cartridges</h2><div class="big">${n(st.onHand)}<span> on hand</span></div>
-    <div class="state">${n(st.scheduled)} scheduled · ${n(st.left)} left to schedule${out ? `<br>Stock runs out <b>${fmtDate(out)}</b>` : ""}</div></div>`;
+    <h2>Cartridges</h2><div class="big">${n(onHand)}<span> on hand</span></div>
+    ${lotLines}
+    <div class="state">${n(sched)} scheduled · ${leftTxt}${out ? `<br>Stock runs out <b>${fmtDate(out)}</b>${coming.length ? " if the incoming lots arrive on time" : ""}` : ""}</div></div>`;
 }
 
 function calendar(){
@@ -1536,6 +1553,24 @@ function parsePlan(wb, file){
     const v = [rows[r][i + 1], rows[r][i + 2]].find(y => y !== "" && y != null);   // the value sits right next to its label
     st[k] = k === "runsOut" ? iso(v) : v;
   });
+  // the "Cartridge log" (Date received | Lot # | Qty | Left in lot): one row per lot, so stock that hasn't arrived yet isn't counted as on hand
+  for (let r = 0; r < Math.min(rows.length, 40); r++) {
+    const row = rows[r] || [], cl = row.findIndex(x => /^lot(no|number)?$/.test(norm(x)));
+    if (cl < 0) continue;
+    const near = i => norm(row[i]), find = (...ks) => { for (let i = Math.max(0, cl - 3); i < cl + 5; i++) if (ks.some(k => near(i).startsWith(k))) return i; return -1; };
+    const cq = find("qty", "quantity", "received", "cartridges"), cd = find("datereceived", "received", "arriv", "date"), cleft = find("leftinlot", "left", "remaining");
+    if (cq < 0 || cq === cd) continue;
+    const lots = [];
+    for (let k = r + 1; k < rows.length && k < r + 80; k++) {
+      const lot = String(rows[k]?.[cl] ?? "").trim(); if (!lot || lot.length > 30) continue;
+      const qty = +rows[k][cq] || 0, left = cleft >= 0 && rows[k][cleft] !== "" && rows[k][cleft] != null && !isNaN(+rows[k][cleft]) ? +rows[k][cleft] : null;
+      lots.push({ lot, qty, left, date: cd >= 0 ? iso(rows[k][cd]) : "" });
+    }
+    // no "Left in lot" value (e.g. formulas not saved yet): quantity minus cartridges of that lot already used in the plan
+    for (const l of lots) if (l.left == null) l.left = l.qty - out.rows.filter(x => looseText(x.lot) === looseText(l.lot) && /running|complete|fail/i.test(x.status)).length;
+    if (lots.length) st.lots = lots;
+    break;
+  }
   if (Object.keys(st).length) out.stock = st;
   // sample details from the samples list (Sample ID | Priority | Species | Description | …)
   for (const n of wb.SheetNames) {
