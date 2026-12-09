@@ -238,6 +238,8 @@ aside .sub{font-size:12px;color:var(--ink-3);margin-bottom:14px}
 .pill.Scheduled{background:#E2EBFA;color:#1D3E78}
 .pill.Planned{background:var(--today);color:var(--teal-deep)}
 .pill.Over{background:var(--danger);color:#fff}
+.pill.Late{background:#FFE3CC;color:#8A3A00}
+.slot.late{box-shadow:0 0 0 1.5px #E07B39}
 .meta{font-size:12px;color:var(--ink-2);margin:4px 0 8px}
 table.carts{width:100%;border-collapse:collapse;font-size:12px}
 table.carts th{text-align:left;font-weight:600;color:var(--ink-2);border-bottom:1px solid var(--rule);padding:3px 4px}
@@ -397,7 +399,7 @@ async function loadLive(){
 
 /* =========================  data model  ========================= */
 function parseSettings(sheet){
-  const out = { runHours: 2.5, firstStart: 390, admins: [], instruments: [] };
+  const out = { runHours: 2.5, firstStart: 390, lastEnd: 1170, admins: [], instruments: [] };
   if (!sheet) return out;
   const v = sheet.values; let cols = null;
   for (const row of v) {
@@ -414,6 +416,7 @@ function parseSettings(sheet){
         from: excelDate(g("inservice") || (cols.length < 3 ? "" : "")), retired: excelDate(g("retired")),
         color: String(g("colour", "color") || "").trim() || null });
     } else if (a.includes("firststart") || a.includes("usuallystart")) out.firstStart = excelMinutes(row[1]) ?? 390;
+    else if (a.includes("latestfinish") || a.includes("lastfinish") || a.includes("mustfinish") || a.includes("dayends")) out.lastEnd = excelMinutes(row[1]) ?? 1170;
     else if (a.startsWith("runlength") || a.startsWith("runtime")) out.runHours = +row[1] || 2.5;
     else if (a.startsWith("admin")) out.admins = String(row[1] || "").split(/[;,\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
   }
@@ -466,7 +469,7 @@ function ingest(values, text, settings){
   // instruments: Settings sheet first, then the liquid handler's settings, the plan sheet's Machines table, then any names seen in the logs
   const insts = settings.instruments.slice();
   for (const i of lhSet?.instruments || []) if (!insts.some(x => x.name === i.name))
-    insts.push({ ...i, runHours: lhSet.runHours, firstStart: lhSet.firstStart });
+    insts.push({ ...i, runHours: lhSet.runHours, firstStart: lhSet.firstStart, lastEnd: lhSet.lastEnd });
   for (const m of S.planData?.machines || []) {
     const have = insts.find(i => i.name === m.name);
     if (!have) insts.push({ name: m.name, cap: m.cap || 4, from: excelDate(m.from), retired: excelDate(m.retired), color: null });
@@ -590,20 +593,33 @@ function buildRuns(){
   S.runs.forEach((c, n) => c.id = n);
   S.byDay = new Map();
   for (const c of S.runs) { const k = dkey(c.date); if (!S.byDay.has(k)) S.byDay.set(k, []); S.byDay.get(k).push(c); }
+  // today, cartridges that haven't started (no Start Time, no Volume Loaded) can't be earlier than now:
+  // their estimated time moves up to the next quarter hour
+  const now = new Date(), todayK = dkey(now), nowSlot = Math.ceil((now.getHours() * 60 + now.getMinutes()) / 15) * 15;
   for (const list of S.byDay.values()) {
     const seen = {};
+    const floorFor = c => dkey(c.date) === todayK && !c.row.get("volume").trim() ? nowSlot : 0;
     for (const c of list) {
       const p = seen[c.inst] || { n: 0, end: -1, batchStart: null };
       const inst = instOf(c.inst), cap = inst?.cap || 4, first = firstStartOf(inst);
       c.over = p.n >= cap;
       c.est = c.start == null;
       if (inst?.batch) {                        // one run a day: every cartridge shares the run's start
-        if (c.est || (c.capt && p.batchStart != null)) c.start = p.batchStart ?? first;
+        if (c.est || (c.capt && p.batchStart != null)) {
+          c.start = p.batchStart ?? Math.max(first, floorFor(c));
+          c.shifted = c.est && p.batchStart == null && floorFor(c) > first;
+        }
+        c.late = dkey(c.date) === todayK && c.start + runMin(c.inst) > dayEnd(inst);
         c.overlap = false;
         seen[c.inst] = { n: p.n + 1, end: c.start + runMin(c.inst), batchStart: p.batchStart ?? c.start };
         continue;
       }
-      if (c.est) c.start = p.end >= 0 ? Math.max(p.end, first) : first;
+      if (c.est) {
+        const usual = p.end >= 0 ? Math.max(p.end, first) : first;
+        c.start = Math.max(usual, floorFor(c));
+        c.shifted = c.start > usual;
+      }
+      c.late = inst && dkey(c.date) === todayK && c.start + runMin(c.inst) > dayEnd(inst);   // won't finish within today's working hours
       c.overlap = !c.est && c.start < p.end;
       seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin(c.inst)) : p.end };
     }
@@ -618,10 +634,11 @@ function status(c, now = new Date()){
 }
 const endMin = c => c.start == null ? null : c.start + runMin(c.inst);
 /* How many more cartridges can still run on this instrument on day d.
-   The working day runs from the usual first start (6:30 AM) for as many back-to-back
-   runs as the daily limit allows (4 × 2.5 h → done by 4:30 PM). Past days have none left;
+   The working day runs from the usual first start (6:30 AM) and every run must finish by 7:30 PM
+   (the daily limit, e.g. 4 per instrument, still applies). Past days have none left;
    today only counts runs that can still start now and finish by the end of the day. */
-const dayEnd = i => i.batch ? firstStartOf(i) + 10 * 60 : firstStartOf(i) + i.cap * runMin(i.name);   // batch: a 10-hour working day
+// the latest a run may finish: 7:30 PM, unless a Settings sheet says otherwise ("Latest finish")
+const dayEnd = i => (i && i.lastEnd != null ? i.lastEnd : S.settings.lastEnd ?? 1170);
 function slotsLeft(i, d, cs, now = new Date()){
   const today = midnight(now);
   if (!activeOn(i, d) || d < today) return 0;
@@ -754,7 +771,7 @@ function calendar(){
       const slots = Array.from({ length: Math.max(i.cap, cs.length) }, (_, x) => {
         const c = cs[x]; if (!c) return x - cs.length < left ? `<span class="slot" title="Free"></span>` : `<span class="slot gone" title="Not used"></span>`;
         const s = status(c, now);
-        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
@@ -772,7 +789,7 @@ function calendar(){
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -785,9 +802,9 @@ function openRun(id){
   const dlg = $("#run"), st = status(c), i = instOf(c.inst), x = c.row;
   dlg.innerHTML = `<div class="dlg runbox" style="--o:${S.orgColors[c.org]}">
     <div class="run-top"><span class="org big" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span><span class="pill ${st}">${st}${c.planned && x.priority ? " · priority " + esc(x.priority) : ""}</span>
-      ${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
+      ${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}${c.late && status(c) !== "Completed" ? `<span class="pill Late">ends after ${fmtTime(dayEnd(i) % 1440)}, the end of the working day</span>` : ""}</div>
     <h2>${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "Cartridge"))}</h2>
-    <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">(estimated from the day's order: no start time entered)</span>`
+    <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">${c.shifted ? "(estimated: not started yet, so moved to the next available time today)" : "(estimated from the day's order: no start time entered)"}</span>`
       : c.capt ? ` <span class="hint">(recorded automatically when Volume Loaded was entered${c.captWide ? `, sometime between ${fmtWhen(new Date(c.capt.from))} and ${fmtClock(c.capt.to)}: no admin dashboard was open to see it sooner` : ""})</span>` : ""}</p>
     ${x.get("sampleDesc") ? `<p class="desc">${esc(x.get("sampleDesc"))}</p>` : ""}
     <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
@@ -829,7 +846,7 @@ function cartCard(c, { highlight, showDate } = {}){
   return `<div class="run" ${hit ? 'style="background:#FFF8DD;margin:0 -8px;padding-left:8px;padding-right:8px"' : ""}>
     ${showDate ? `<button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date, {weekday:"short", day:"numeric", month:"short", year:"numeric"})}</button>` : ""}
     <div class="run-h"><span class="time">${span(c)}</span><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong>
-      <span class="pill ${st}">${st}${c.planned && c.row.priority ? " · priority " + esc(c.row.priority) : ""}</span>${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
+      <span class="pill ${st}">${st}${c.planned && c.row.priority ? " · priority " + esc(c.row.priority) : ""}</span>${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}${c.late && status(c) !== "Completed" ? `<span class="pill Late">ends after ${fmtTime(dayEnd(i) % 1440)}</span>` : ""}</div>
     <div class="samp">${orgChip(c)} ${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "—"))}${x.get("sampleDesc") ? ` <span>${esc(x.get("sampleDesc"))}</span>` : ""}</div>
     ${bits ? `<div class="meta">${bits}</div>` : ""}
     <details><summary>All details (lots, layout, notes)</summary><dl>${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
@@ -1842,7 +1859,7 @@ async function refresh(){
   }
   render();
 }
-setInterval(() => { if (S.rows.length && document.activeElement?.id !== "q" && !$("#admin").open) render(); }, 60e3); // keep "running now" current
+setInterval(() => { if (S.rows.length && document.activeElement?.id !== "q" && !$("#admin").open) { buildRuns(); render(); } }, 60e3); // keep "running now" and today's estimates current
 (async function boot(){
   if (S.demo) { loadDemo(); render(); return; }
   if (!CONFIG.clientId) return fileBoot();
