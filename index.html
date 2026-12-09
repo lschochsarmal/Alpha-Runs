@@ -59,6 +59,7 @@ button{cursor:pointer}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 10px;margin-bottom:18px}
 header .brand{margin-right:10px}
 .srcline{margin-top:6px}
+.admlink{font-size:12px;margin-left:6px;color:var(--teal)} .admlink.warn{color:var(--danger);font-weight:600}
 .viewtabs{display:inline-flex;background:var(--rule-2);border-radius:8px;padding:3px;gap:2px;margin-left:8px}
 .viewtabs button{border:0;background:none;padding:7px 14px;border-radius:6px;font:600 13px/1 var(--brand);color:var(--ink-2)}
 .viewtabs button[aria-pressed=true]{background:#fff;color:var(--teal);box-shadow:0 1px 2px rgba(18,52,58,.12)}
@@ -136,6 +137,13 @@ aside .todaynotes h3{font-size:16px}
 .batchrun td.pos{color:var(--ink-3);width:18px;font:500 12px var(--cond)} .batchrun td.sid{font-weight:600;overflow-wrap:anywhere} .batchrun td.qc{color:var(--ink-2);text-align:right}
 .reqmark{font:500 11px/1.2 var(--cond);border:1.5px dashed var(--running);background:#FFF8E6;color:#6B4A00;border-radius:4px;padding:2px 5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reqmark.Approved{border-style:solid}
+.reqmark.clash{border-color:var(--danger);background:#FBE9E6;color:#7A2414}
+.reqbanner{display:flex;flex-direction:column;gap:4px;background:#FBE9E6;color:#7A2414;border-left:4px solid var(--danger);border-radius:6px;padding:10px 14px;margin:0 0 14px;font-size:13px}
+.reqbanner .linkish{color:#7A2414;text-align:left}
+.mini.req{display:grid;grid-template-columns:78px 74px 26px 1fr}
+.mini.req .sugg{grid-column:1/-1;font-size:12px;color:var(--ink-2);line-height:1.35}
+.suggestbox{background:#FBE9E6;color:#7A2414;border-radius:6px;padding:10px 12px;margin:10px 0;font-size:13px}
+.suggestbox ul{margin:6px 0 0;padding-left:18px} .suggestbox .linkish{color:#7A2414}
 .mini.req{cursor:pointer;grid-template-columns:78px 74px 26px 1fr} .mini.req:hover{background:var(--paper)}
 .mini .warn{color:var(--danger);font-weight:600}
 .pill.Pending{background:#FFF1CC;color:#6B4A00} .pill.Approved{background:#E2F2E9;color:var(--teal-deep)} .pill.Declined{background:var(--rule-2);color:var(--ink-3)}
@@ -638,11 +646,25 @@ const label = c => c.row.get("sampleId") || c.row.get("fcc") || (c.planned ? "sa
 const UPCOMING = ["Scheduled", "Today", "Planned"];
 
 /* =========================  rendering  ========================= */
+// one small Admin entry under the title: sheets + sharing live behind it
+function adminLink(){
+  if (S.demo || CONFIG.clientId) return "";
+  if (S.viewer) return ` <button class="linkish admlink" id="admlink" title="Admins: open the run log to update this dashboard">Admin</button>`;
+  if (!S.fileName) return "";
+  const warn = Object.values(S.ex).some(x => x.pending && !x.handle) || S.pubState === "error";
+  return ` <button class="linkish admlink${warn ? " warn" : ""}" id="admlink">⚙ Admin${warn ? " · needs attention" : ""}</button>`;
+}
+// the tabs at the top of the Admin window
+const adminTabs = active => `<div class="tabs" role="tablist" style="margin-top:0">
+  <button role="tab" data-atab="sheets" aria-selected="${active === "sheets"}">Sheets</button>
+  <button role="tab" data-atab="share" aria-selected="${active === "share"}">Share with team</button></div>`;
+function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.onclick = () => b.dataset.atab === "share" ? openShare() : openSheets()); }
 function render(){
   const app = $("#app");
   if (S.error && !S.rows.length && !CONFIG.clientId && !S.demo) { fileGate(S.error); return; }
   if (S.error && !S.rows.length) { app.innerHTML = gate(`<div class="error">${esc(S.error)}</div><button class="btn" onclick="location.reload()">Try again</button>`); return; }
   document.title = `${VIEWS[curView()].title} · Sarmal`;
+  S._rp = null;                         // re-check requests against the latest slots
   const isAdmin = S.demo || (!!CONFIG.clientId && S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
   const src = S.demo ? `<span class="source demo">Preview with demo data — <a href="${location.pathname}">open your run log instead</a></span>`
     : curView() === "lh" && S.lhData ? `<span class="source">${S.viewer ? "" : pubStatus()}<b>${esc(S.lhData.fileName)}</b> last saved ${fmtWhen(new Date(S.lhData.savedAt))}${S.viewer ? ` · published ${fmtAgo(S.pubAt)}` : ""} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
@@ -651,14 +673,12 @@ function render(){
     : `<span class="source">Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}</span>`;
   app.innerHTML = `
     <header>
-      <div class="brand"><img src="${LOGO}" alt="Sarmal — New Era Genomics"><span class="bar"></span><div><h1>${VIEWS[curView()].title}</h1><div class="srcline">${src}</div></div></div>
+      <div class="brand"><img src="${LOGO}" alt="Sarmal — New Era Genomics"><span class="bar"></span><div><h1>${VIEWS[curView()].title}</h1><div class="srcline">${src}${adminLink()}</div></div></div>
       ${hasLH() ? `<nav class="viewtabs" aria-label="Instrument group">${Object.entries(VIEWS).map(([k, v]) => `<button data-view="${k}" aria-pressed="${curView() === k}">${v.tab}</button>`).join("")}</nav>` : ""}
       <span class="spacer"></span>
       ${(S.formUrl || store.get("formUrl")) && curView() === "alpha" ? `<a class="btn" href="${esc(S.formUrl || store.get("formUrl"))}" target="_blank" rel="noopener">Request time</a>` : ""}
       <div class="search"><input id="q" type="search" placeholder="Find a sample, organism or lot" value="${esc(S.query)}" aria-label="Search runs"></div>
       ${S.webUrl ? `<a class="btn" href="${esc(S.webUrl)}" target="_blank" rel="noopener">Open workbook</a>` : ""}
-      ${S.fileName && !S.viewer ? `<button class="btn" id="sheets">${Object.values(S.ex).some(x => x.pending && !x.handle) ? "Sheets · needs OK" : `Sheets (${1 + !!S.planData + !!S.lhData + !!S.reqData})`}</button><button class="btn primary" id="share">Share with team</button>` : ""}
-      ${S.viewer ? `<button class="btn ghost" id="asadmin" title="Admins: open the run log to update this dashboard">Admin</button>` : ""}
       ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
     </header>
@@ -666,6 +686,7 @@ function render(){
       The ${EXTRA[k].label.toLowerCase()} (${esc(S.ex[k].pending.name)}) isn't being read: the browser needs your OK again after it restarted. Until then it won't update or publish.
       <button class="btn primary" data-allow="${k}" style="margin-left:auto">Allow</button></div>`).join("") : ""}
     ${S.notice ? `<div class="error" style="display:flex;gap:10px;align-items:center">${esc(S.notice)}<button class="linkish" id="notice-x" style="margin-left:auto">Dismiss</button></div>` : ""}
+    ${reqBanner()}
     <section class="bays" aria-label="Instrument status today">${bays()}</section>
     <div class="main">
       <section>${calendar()}${notesLog()}</section>
@@ -842,22 +863,77 @@ function dayFree(d, instName){
   const ins = vInsts().filter(i => !i.batch && activeOn(i, d) && (!instName || i.name === instName));
   return ins.reduce((n, i) => n + slotsLeft(i, d, (S.byDay.get(k) || []).filter(c => c.inst === i.name)), 0);
 }
-function reqFit(q){
-  if (!q.d) return "";
-  const pref = /^(ax|alpha)/i.test(q.inst) ? canon(q.inst) : null, free = dayFree(q.d, pref);
-  return free >= (q.count || 1) ? "" : free ? `only ${free} slot${free > 1 ? "s" : ""} free${pref ? " on " + shortName(pref) : ""}` : `day full${pref ? " on " + shortName(pref) : ""}`;
+/* Does each open request fit on the day it asks for? Requests are checked in date order (then by when they
+   were sent), each one using up the slots it would take, so two requests can't both claim the same free slot.
+   Free slots already allow for planned and booked cartridges and for the time of day. When a request doesn't
+   fit, the rest is spread over the next workdays, on the preferred instrument if one was chosen. */
+function reqPlan(){
+  const today = midnight(new Date()), reserved = {}, out = {};
+  const alpha = S.settings.instruments.filter(i => !i.batch && viewOf(i.name) === "alpha");
+  const free = (i, d) => slotsLeft(i, d, (S.byDay.get(dkey(d)) || []).filter(c => c.inst === i.name)) - (reserved[dkey(d) + "|" + i.name] || 0);
+  const qs = openReqs().slice().sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0));
+  // pass 1: every request gets what's free on the day it asked for; pass 2: the overflow goes to the next workdays
+  const st = {};
+  const take = (q, d) => {
+    const p = st[q.i];
+    for (const i of p.insts.slice().sort((a, b) => free(b, d) - free(a, d))) {
+      const n = Math.min(Math.max(0, free(i, d)), p.need); if (!n) continue;
+      p.alloc.push({ d, inst: i.name, n }); reserved[dkey(d) + "|" + i.name] = (reserved[dkey(d) + "|" + i.name] || 0) + n; p.need -= n;
+      if (!p.need) break;
+    }
+  };
+  for (const q of qs) {
+    const pref = /^(ax|alpha)/i.test(q.inst) ? canon(q.inst) : null;
+    let insts = alpha.filter(i => !pref || i.name === pref); if (!insts.length) insts = alpha;
+    st[q.i] = { want: q.count || 1, need: q.count || 1, pref, insts, alloc: [] };
+    if (q.d && q.d >= today) take(q, q.d);
+  }
+  for (const q of qs) {
+    const p = st[q.i], start = q.d && q.d > today ? q.d : today;
+    for (let n = 0; n < 28 && p.need > 0; n++) {
+      const d = addDays(start, n);
+      if (q.d && +d === +q.d) continue;                                   // already tried in pass 1
+      if (d.getDay() % 6 === 0) continue;                                 // don't suggest weekends
+      take(q, d);
+    }
+    p.alloc.sort((a, b) => a.d - b.d);
+    const latest = q.latest ? new Date(q.latest + "T00:00") : null;
+    const asked = q.d ? p.alloc.filter(a => +a.d === +q.d).reduce((t, a) => t + a.n, 0) : p.want;
+    out[q.i] = { alloc: p.alloc, short: p.need, asked, want: p.want, pref: p.pref, fits: !q.d || (q.d >= today && asked >= p.want), past: q.d && q.d < today,
+      pastLatest: latest && p.alloc.some(a => a.d > latest) };
+  }
+  return out;
+}
+const planFor = q => (S._rp ||= reqPlan())[q.i];
+const allocText = p => p.alloc.map(a => `${a.n} on ${fmtDate(a.d)} (${shortName(a.inst)})`).join(" + ");
+function reqFit(q){                     // short problem, or "" when it fits as asked
+  const p = planFor(q); if (!p || p.fits) return "";
+  return p.past ? "requested date has passed" : p.asked ? `only ${p.asked} of ${p.want} fit on ${fmtDate(q.d)}` : `no free slot on ${fmtDate(q.d)}${p.pref ? " on " + shortName(p.pref) : ""}`;
+}
+function reqSuggest(q){                 // the proposed split, when it doesn't fit as asked
+  const p = planFor(q); if (!p || p.fits) return "";
+  return (p.alloc.length ? "Suggest " + allocText(p) : "No free slots in the next 4 weeks")
+    + (p.short && p.alloc.length ? ` · ${p.short} still don't fit in the next 4 weeks` : "") + (p.pastLatest ? " · goes past their latest acceptable date" : "");
+}
+function reqBanner(){
+  if (curView() !== "alpha" || !S.reqData) return "";
+  const bad = openReqs().filter(q => reqFit(q)); if (!bad.length) return "";
+  return `<div class="reqbanner"><b>⚠ ${bad.length} time request${bad.length > 1 ? "s don't" : " doesn't"} fit on the requested day.</b>
+    ${bad.slice(0, 4).map(q => `<button class="linkish" data-req="${q.i}">${esc((q.name || "Request").split(/\s+/)[0])}, ${q.count || "?"}× ${q.d ? fmtDate(q.d) : ""}: ${esc(reqFit(q))}. ${esc(reqSuggest(q))}</button>`).join("")}</div>`;
 }
 function reqMarks(k){
   if (curView() !== "alpha") return "";
   const qs = openReqs().filter(q => q.date === k); if (!qs.length) return "";
-  return qs.map(q => `<span class="reqmark ${q.st}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""}">⧗ ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`).join("");
+  return qs.map(q => { const bad = reqFit(q);
+    return `<span class="reqmark ${q.st}${bad ? " clash" : ""}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""}${bad ? "\n" + esc(bad) + ". " + esc(reqSuggest(q)) : ""}">${bad ? "⚠" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`; }).join("");
 }
 function reqList(){
   if (curView() !== "alpha" || !S.reqData) return "";
   const qs = openReqs();
   return `<h3 style="margin-top:6px">Time requests</h3><div class="sub" style="margin:0 0 4px">From ${esc(S.reqData.fileName)}, last saved ${fmtWhen(new Date(S.reqData.savedAt))}</div>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
     return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong>
-      <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}${fit ? ` · <b class="warn">${fit}</b>` : ""}</span></div>`; }).join("")
+      <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}</span>
+      ${fit ? `<span class="sugg"><b class="warn">${esc(fit)}.</b> ${esc(reqSuggest(q))}</span>` : ""}</div>`; }).join("")
     : `<div class="empty">No open requests.</div>`}<div style="height:14px"></div>`;
 }
 function openRequest(i){
@@ -870,11 +946,15 @@ function openRequest(i){
     <div class="run-top"><span class="pill ${q.st}">${q.st}${q.auto ? " · found in the tracking sheet" : ""}</span>${fit ? `<span class="pill Over">${fit}</span>` : ""}</div>
     <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
     ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
+    ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
+      ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
+      ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}</div>` : ""}
     <dl class="all">${rows.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <p class="note" style="font-size:12px;color:var(--ink-2);margin-top:12px">To book it, add the cartridges to the Master Tracking Sheet. The request then shows as Scheduled here. To approve or decline, type it in a "Status" column of the form's Excel file.</p>
     <div class="actions">${q.d ? `<button class="btn" id="req-day">See that day</button>` : ""}<button class="btn primary" id="req-close">Close</button></div></div>`;
   $("#req-close").onclick = () => dlg.close();
   const rd = $("#req-day"); if (rd) rd.onclick = () => { dlg.close(); jumpTo(q.date); };
+  dlg.querySelectorAll("[data-goday]").forEach(b => b.onclick = () => { dlg.close(); jumpTo(b.dataset.goday); });
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   if (!dlg.open) dlg.showModal();
 }
@@ -922,6 +1002,7 @@ function wire(isAdmin){
     const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
+  document.querySelectorAll(".reqbanner [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
   document.querySelectorAll("[data-colorby]").forEach(b => b.onclick = () => { store.set("colorBy", b.dataset.colorby); render(); });
   document.querySelectorAll(".noteslog [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
@@ -931,10 +1012,8 @@ function wire(isAdmin){
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.query = q.value.trim(); $("#side").innerHTML = side(); wireSide(); }, 200); };
   if (isAdmin) $("#adm").onclick = () => openAdmin();
   const out = $("#out"); if (out) out.onclick = () => msalApp.logoutRedirect({ account: S.account });
-  const sh = $("#share"); if (sh) sh.onclick = openShare;
-  const shb = $("#sheets"); if (shb) shb.onclick = openSheets;
+  const al = $("#admlink"); if (al) al.onclick = () => S.viewer ? adminSwitch() : openSheets();
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
-  const aa = $("#asadmin"); if (aa) aa.onclick = adminSwitch;
   document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
 }
 function wireSide(){
@@ -1392,7 +1471,7 @@ function openSheets(){
   const exBtns = kind => { const d = EXTRA[kind].get(), p = S.ex[kind].pending;
     return p && !d ? `<button class="btn primary" data-ex-re="${kind}">Allow</button><button class="btn" data-ex-pick="${kind}">Choose file</button>`
       : `<button class="btn ${d ? "" : "primary"}" data-ex-pick="${kind}">${d ? "Change" : "Add"}</button>${d ? `<button class="linkish" data-ex-rm="${kind}">Remove</button>` : ""}`; };
-  dlg.innerHTML = `<div class="dlg"><h2>Sheets</h2>
+  dlg.innerHTML = `<div class="dlg">${adminTabs("sheets")}
     <p class="note">The workbooks this dashboard reads from your synced SharePoint folder. Changes to any of them show up (and publish) automatically.</p>
     ${row("Tracking sheet", "Instrument runs that happened or are booked (Master Tracking Sheet → On Instrument Runs).", `✓ ${esc(S.fileName || "")} · last saved ${fmtWhen(S.fileTime)}`, refBtn("track") + `<button class="btn" id="sh-track">Change</button>`, "track")}
     ${row("Plan sheet", "Planned runs, machines and cartridge stock (Sample Prioritization → Alpha Run Weekly Plan).", ex("plan"), (S.planData ? refBtn("plan") : "") + exBtns("plan"), "plan")}
@@ -1402,6 +1481,7 @@ function openSheets(){
     ${row("Liquid handler sheet", "Liquid handler runs: up to 6 cartridges in one run a day (Liquid_Handler_Runs.xlsx).", ex("lh"), (S.lhData ? refBtn("lh") : "") + exBtns("lh"), "lh")}
     <div class="actions"><span class="msg" id="m4"></span><button class="btn" id="checknow">Check sheets now</button><button class="btn primary" data-close>Done</button></div></div>`;
   dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  wireAdminTabs(dlg);
   $("#checknow").onclick = async () => { msg("m4", "Checking…", true); await checkFiles(); openSheets(); msg("m4", "Up to date with the files on this computer.", true); };
   $("#formurl").onchange = e => { const v = e.target.value.trim(); store.set("formUrl", /^https:\/\//.test(v) ? v : null); rebuild(); autoPublish(); render(); };
   $("#sh-track").onclick = () => { dlg.close(); pickFile(); };
@@ -1566,8 +1646,7 @@ function refreshHeader(){ if (S.rows.length && document.activeElement?.id !== "q
 
 function openShare(){
   const dlg = $("#admin"), token = store.get("token"), key = store.get("key");
-  dlg.innerHTML = `<div class="dlg">
-    <h2>Share with your team</h2>
+  dlg.innerHTML = `<div class="dlg">${adminTabs("share")}
     <p class="note">Your dashboard publishes the instrument runs (encrypted) to the website. Everyone you send the link to sees them, kept up to date, with no syncing or file picking. Only you need the Excel file open.</p>
     <h4>1. Let this dashboard publish</h4>
     ${token ? `<p class="note">✓ Connected to GitHub (${esc(GH.owner)}/${esc(GH.repo)}). <button class="linkish" id="tok-x">Remove key</button></p>`
@@ -1585,6 +1664,7 @@ function openShare(){
     <div class="actions"><button class="btn" data-close>Close</button><button class="btn primary" id="pubnow" ${token && key ? "" : "disabled"}>${S.pubState === "busy" ? "Publishing…" : "Publish now"}</button></div>
   </div>`;
   dlg.querySelector("[data-close]").onclick = () => { dlg.close(); render(); };
+  wireAdminTabs(dlg);
   const ts = $("#tok-save");
   if (ts) ts.onclick = async () => {
     const t = $("#tok").value.trim(); if (!t) return msg("m3", "Paste the key first.");
