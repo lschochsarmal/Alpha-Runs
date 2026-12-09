@@ -558,7 +558,15 @@ const slotColor = c => colorBy() === "organism" ? S.orgColors[c.org] : instOf(c.
 const orgChip = c => `<span class="org" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span>`;
 
 function buildRuns(){
-  S.runs = [...S.rows, ...planRows()].map(r => ({ date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: r, planned: !!r.planned }));
+  S.runs = [...S.rows, ...planRows()].map(r => {
+    const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: r, planned: !!r.planned };
+    // no Start Time in the sheet: use the moment Volume Loaded was entered, if the dashboard saw it on the run's day
+    const cap = r.start == null && !r.planned ? S.starts?.[rowKey(r)] : null;
+    if (cap && +midnight(new Date(cap.to)) === +r.date) {
+      const t = new Date(cap.to); c.start = t.getHours() * 60 + t.getMinutes(); c.capt = cap; c.captWide = cap.to - cap.from > 10 * 6e4;
+    }
+    return c;
+  });
   S.runs.sort((a, b) => a.date - b.date || (a.start ?? 1e4) - (b.start ?? 1e4) || a.row.r - b.row.r);
   assignOrganisms();
   S.runs.forEach((c, n) => c.id = n);
@@ -572,7 +580,7 @@ function buildRuns(){
       c.over = p.n >= cap;
       c.est = c.start == null;
       if (inst?.batch) {                        // one run a day: every cartridge shares the run's start
-        if (c.est) c.start = p.batchStart ?? first;
+        if (c.est || (c.capt && p.batchStart != null)) c.start = p.batchStart ?? first;
         c.overlap = false;
         seen[c.inst] = { n: p.n + 1, end: c.start + runMin(c.inst), batchStart: p.batchStart ?? c.start };
         continue;
@@ -616,7 +624,7 @@ function nextOpenDay(i, now = new Date()){
   }
   return null;
 }
-const span = c => c.start == null ? "time not set" : `${c.est ? "~" : ""}${fmtTime(c.start)}–${fmtTime(endMin(c) % 1440)}`;
+const span = c => c.start == null ? "time not set" : `${c.est ? "~" : c.captWide ? "≈" : ""}${fmtTime(c.start)}–${fmtTime(endMin(c) % 1440)}`;
 const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : st === "Planned" ? "plan" : "sched";
 const label = c => c.row.get("sampleId") || c.row.get("fcc") || (c.planned ? "sample TBD" : "cartridge");
@@ -630,6 +638,7 @@ function render(){
   document.title = `${VIEWS[curView()].title} · Sarmal`;
   const isAdmin = S.demo || (!!CONFIG.clientId && S.account && (!S.settings.admins.length || S.settings.admins.includes(S.account.username.toLowerCase())));
   const src = S.demo ? `<span class="source demo">Preview with demo data — <a href="${location.pathname}">open your run log instead</a></span>`
+    : curView() === "lh" && S.lhData ? `<span class="source">${S.viewer ? "" : pubStatus()}<b>${esc(S.lhData.fileName)}</b> last saved ${fmtWhen(new Date(S.lhData.savedAt))}${S.viewer ? ` · published ${fmtAgo(S.pubAt)}` : ""} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
     : S.viewer ? `<span class="source"><b>${esc(S.fileName)}</b> last saved ${fmtWhen(S.fileTime)} · published ${fmtAgo(S.pubAt)} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
     : S.fileName ? `<span class="source">${pubStatus()}<b>${esc(S.fileName)}</b> last saved ${fmtWhen(S.fileTime)} · checked ${fmtClock(S.checkedAt || Date.now())}</span>`
     : `<span class="source">Live from ${esc(CONFIG.runSheet)} · updated ${S.lastLoad ? S.lastLoad.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) : "…"}</span>`;
@@ -645,6 +654,9 @@ function render(){
       ${isAdmin ? `<button class="btn primary" id="adm">Admin</button>` : ""}
       ${S.account ? `<button class="btn ghost" id="out" title="${esc(S.account.username)}">Sign out</button>` : ""}
     </header>
+    ${!S.viewer ? Object.keys(EXTRA).filter(k => S.ex[k].pending && !S.ex[k].handle).map(k => `<div class="error" style="display:flex;gap:10px;align-items:center;background:#FFF1CC;color:#6B4A00">
+      The ${EXTRA[k].label.toLowerCase()} (${esc(S.ex[k].pending.name)}) isn't being read: the browser needs your OK again after it restarted. Until then it won't update or publish.
+      <button class="btn primary" data-allow="${k}" style="margin-left:auto">Allow</button></div>`).join("") : ""}
     ${S.notice ? `<div class="error" style="display:flex;gap:10px;align-items:center">${esc(S.notice)}<button class="linkish" id="notice-x" style="margin-left:auto">Dismiss</button></div>` : ""}
     <section class="bays" aria-label="Instrument status today">${bays()}</section>
     <div class="main">
@@ -728,7 +740,7 @@ function calendar(){
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused · ~ = estimated time</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -743,7 +755,8 @@ function openRun(id){
     <div class="run-top"><span class="org big" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span><span class="pill ${st}">${st}${c.planned && x.priority ? " · priority " + esc(x.priority) : ""}</span>
       ${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}</div>
     <h2>${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "Cartridge"))}</h2>
-    <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">(estimated from the day's order: no start time entered)</span>` : ""}</p>
+    <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">(estimated from the day's order: no start time entered)</span>`
+      : c.capt ? ` <span class="hint">(recorded automatically when Volume Loaded was entered${c.captWide ? `, sometime between ${fmtWhen(new Date(c.capt.from))} and ${fmtClock(c.capt.to)}: no admin dashboard was open to see it sooner` : ""})</span>` : ""}</p>
     ${x.get("sampleDesc") ? `<p class="desc">${esc(x.get("sampleDesc"))}</p>` : ""}
     <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <div class="actions"><button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
@@ -857,6 +870,7 @@ function wire(isAdmin){
   const shb = $("#sheets"); if (shb) shb.onclick = openSheets;
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
   const aa = $("#asadmin"); if (aa) aa.onclick = adminSwitch;
+  document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
 }
 function wireSide(){
   document.querySelectorAll("#side tr[data-run]").forEach(r => { r.onclick = () => openRun(+r.dataset.run); r.onkeydown = e => { if (e.key === "Enter") openRun(+r.dataset.run); }; });
@@ -1087,13 +1101,68 @@ async function readFile(file){
   const keep = [];
   for (let r = hr; r < values.length; r++) if (r === hr || values[r].some(v => v !== "" && v != null)) keep.push(r);
   S.src = { sheet: name, values: keep.map(r => values[r]), text: keep.map(r => text[r]), settings: setValues, fileName: file.name, savedAt: file.lastModified };
+  S.viewer = false;
   rebuild();
   S.fileName = file.name; S.fileTime = new Date(file.lastModified); S.fileMod = file.lastModified; S.error = null; S.viewer = false;
 }
 function rebuild(){
   if (!S.src) return;
   ingest(S.src.values, S.src.text, parseSettings(S.src.settings ? { values: S.src.settings } : null));
-  S.payload = { ...S.src, plan: S.planData || null, lh: S.lhData || null };
+  if (!S.viewer && !S.demo && detectStarts()) buildRuns();
+  S.payload = { ...S.src, plan: S.planData || null, lh: S.lhData || null, starts: S.starts || {} };
+}
+
+/* =========================  run starts from "Volume Loaded"  =========================
+   Filling in Volume Loaded is when a cartridge starts. Excel doesn't record when a cell was typed,
+   so the admin dashboard compares each version of the sheet it reads: a row whose Volume Loaded was
+   blank (or missing) in the previous version and is filled in now was entered between the two saves.
+   With the dashboard open that window is under a minute; if it was closed, the window covers the gap
+   and the start is shown as approximate (≈). A Start Time typed in the sheet always wins. */
+const STARTS_PATH = "data/starts.enc.json";
+S.starts = {}; S.capState = {};
+const rowKey = r => { const src = r.r >= 5e5 ? "lh" : "t", id = looseText(r.get("sampleId")) + "|" + looseText(r.get("fcc")) + "|" + looseText(r.get("position"));
+  return `${src}|${dkey(r.date)}|${r.inst}|${id === "||" ? "#" + r.r : id}`; };
+function detectStarts(){
+  let changed = false;
+  for (const [src, data] of [["t", S.src], ["lh", S.lhData]]) {
+    if (!data) continue;
+    const rows = S.rows.filter(r => (r.r >= 5e5 ? "lh" : "t") === src && r.get("volume").trim());
+    const filled = rows.map(rowKey), st = S.capState[src], m1 = data.savedAt;
+    if (!st) { S.capState[src] = { mtime: m1, filled }; changed = true; continue; }   // first look: remember, don't backfill
+    if (m1 <= st.mtime) continue;                                                       // same (or older) version
+    const before = new Set(st.filled);
+    for (const k of filled) if (!before.has(k) && !S.starts[k]) S.starts[k] = { from: st.mtime, to: m1 };
+    S.capState[src] = { mtime: m1, filled }; changed = true;
+  }
+  if (changed) saveStarts();
+  return changed;
+}
+let startsTimer = null;
+function saveStarts(){
+  const blob = JSON.stringify({ starts: S.starts, state: S.capState });
+  store.set("starts", blob);
+  clearTimeout(startsTimer);
+  if (!store.get("token") || !store.get("key")) return;
+  startsTimer = setTimeout(async () => {
+    try {
+      const box = await encrypt(blob, store.get("key"));
+      const cur = await gh(`/contents/${STARTS_PATH}`);
+      const body = { message: "Update run start times", content: b64(new TextEncoder().encode(JSON.stringify(box))) };
+      if (cur?.sha) body.sha = cur.sha;
+      await gh(`/contents/${STARTS_PATH}`, { method: "PUT", body: JSON.stringify(body) });
+    } catch (e) { S.notice = "Couldn't save run start times to GitHub: " + e.message; }
+  }, 4000);
+}
+async function loadStarts(){
+  let d = null;
+  try {
+    if (store.get("token") && store.get("key")) {
+      const cur = await gh(`/contents/${STARTS_PATH}`);
+      if (cur) d = JSON.parse(await decrypt(JSON.parse(new TextDecoder().decode(unb64(cur.content.replace(/\s/g, "")))), store.get("key")));
+    }
+  } catch {}
+  if (!d) try { d = JSON.parse(store.get("starts") || "null"); } catch {}
+  if (d) { S.starts = d.starts || {}; S.capState = d.state || {}; }
 }
 
 /* ---------- plan sheet (Sample Prioritization → "Alpha Run Weekly Plan") ---------- */
@@ -1199,6 +1268,7 @@ async function removeExtra(kind){
 async function tryExtraHandles(request = false){
   for (const kind of Object.keys(EXTRA)) {
     const h = await loadHandle(kind); if (!h) continue;
+    if (S.ex[kind].handle) continue;
     try { if ((await h[request ? "requestPermission" : "queryPermission"]({ mode: "read" })) === "granted") { await readExtraHandle(kind, h); continue; } } catch {}
     S.ex[kind].pending = h;
   }
@@ -1251,6 +1321,7 @@ async function pickFile(){
 async function reconnect(h){
   try {
     if ((await h.requestPermission({ mode: "read" })) !== "granted") return;
+    await tryExtraHandles(true).catch(() => {});      // plan + liquid handler sheets too, if the browser allows it in the same click
     await readHandle(h);
   } catch (e) { S.error = e.name === "NotFoundError" ? `Couldn't find ${h.name} any more. It may have been moved or renamed — open it again.` : (e.message || String(e)); }
   render();
@@ -1289,6 +1360,7 @@ async function fileBoot(){
   const k = /[#&]k=([A-Za-z0-9_-]{40,})/.exec(location.hash)?.[1];
   if (k) { store.set("key", k); history.replaceState(null, "", location.pathname + location.search); }
   // admins with the run log already open go straight to it (plan sheet too, if added)
+  await loadStarts();
   await tryExtraHandles();
   const h = await loadHandle();
   if (h) {
@@ -1402,6 +1474,7 @@ function openShare(){
       if (!r) throw new Error(`can't find ${GH.owner}/${GH.repo} with this key`);
       if (r.permissions && !r.permissions.push) throw new Error(`this key can't write to ${GH.repo}`);
       if (!store.get("key")) store.set("key", b64url(crypto.getRandomValues(new Uint8Array(32))));
+      await loadStarts(); rebuild();
       openShare(); publish(true); if (await loadNotes()) render();
     } catch (e) { store.set("token", null); msg("m3", "That didn't work: " + e.message + "."); }
   };
@@ -1427,9 +1500,9 @@ async function fetchPublished(){
 async function loadPublished(box){
   const p = JSON.parse(await decrypt(box, store.get("key")));
   CONFIG.runSheet = p.sheet || CONFIG.runSheet;
-  S.planData = p.plan || null; S.lhData = p.lh || null; delete p.plan; delete p.lh; S.src = p;
-  rebuild();
-  S.viewer = true; S.fileName = p.fileName; S.fileTime = new Date(p.savedAt); S.pubAt = box.publishedAt; S.error = null;
+  S.planData = p.plan || null; S.lhData = p.lh || null; S.starts = p.starts || {}; delete p.plan; delete p.lh; delete p.starts; S.src = p;
+  S.viewer = true;
+  rebuild(); S.fileName = p.fileName; S.fileTime = new Date(p.savedAt); S.pubAt = box.publishedAt; S.error = null;
 }
 let viewerTimer = null;
 function startViewerRefresh(){
