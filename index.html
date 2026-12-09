@@ -141,6 +141,7 @@ aside .todaynotes h3{font-size:16px}
 .pill.Pending{background:#FFF1CC;color:#6B4A00} .pill.Approved{background:#E2F2E9;color:var(--teal-deep)} .pill.Declined{background:var(--rule-2);color:var(--ink-3)}
 .sheetrow{display:flex;gap:14px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule-2);padding:12px 0}
 .sheetrow .st{font-size:12px;color:var(--teal);margin-top:2px} .sheetrow .note{margin:2px 0 0}
+.sheetrow .fresh{font-size:12px;color:var(--ink-2);margin-top:2px} .sheetrow .fresh.err{color:var(--danger)}
 .sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
@@ -854,7 +855,7 @@ function reqMarks(k){
 function reqList(){
   if (curView() !== "alpha" || !S.reqData) return "";
   const qs = openReqs();
-  return `<h3 style="margin-top:6px">Time requests</h3>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
+  return `<h3 style="margin-top:6px">Time requests</h3><div class="sub" style="margin:0 0 4px">From ${esc(S.reqData.fileName)}, last saved ${fmtWhen(new Date(S.reqData.savedAt))}</div>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
     return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong>
       <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}${fit ? ` · <b class="warn">${fit}</b>` : ""}</span></div>`; }).join("")
     : `<div class="empty">No open requests.</div>`}<div style="height:14px"></div>`;
@@ -1366,8 +1367,26 @@ async function tryExtraHandles(request = false){
   }
 }
 // the Sheets window: which workbooks feed the dashboard
+/* Refresh one sheet: always re-read it from the synced folder, even if its save time hasn't changed. */
+S.refreshed = {};
+async function refreshSheet(kind){
+  const h = kind === "track" ? S.handle : S.ex[kind].handle;
+  if (!h) return kind === "track" ? pickFile() : S.ex[kind].pending ? reconnectExtra(kind) : pickExtra(kind);   // no remembered file: pick it again
+  S.refreshed[kind] = { busy: true }; openSheets();
+  try {
+    const f = await h.getFile(), before = kind === "track" ? S.fileMod : S.ex[kind].mod;
+    if (kind === "track") await readFile(f); else { await readExtraFile(kind, f); rebuild(); }
+    S.refreshed[kind] = { at: Date.now(), changed: f.lastModified !== before };
+    render(); autoPublish();
+  } catch (e) { S.refreshed[kind] = { at: Date.now(), error: e.name === "NotFoundError" ? "file not found: it may have been moved or renamed" : (e.message || String(e)) }; }
+  openSheets();
+}
 function openSheets(){
-  const dlg = $("#admin"), row = (title, desc, status, buttons) => `<div class="sheetrow"><div><b>${title}</b><div class="note">${desc}</div><div class="st">${status}</div></div><div class="btns">${buttons}</div></div>`;
+  const fresh = kind => { const r = S.refreshed[kind]; if (!r) return "";
+    return r.busy ? `<div class="fresh">Reading…</div>` : r.error ? `<div class="fresh err">Couldn't read it: ${esc(r.error)}</div>`
+      : `<div class="fresh">Re-read at ${fmtClock(r.at)}: ${r.changed ? "picked up a newer version" : "no newer version on this computer yet"}</div>`; };
+  const refBtn = kind => `<button class="btn" data-refresh="${kind}" title="Read this sheet again now">↻ Refresh</button>`;
+  const dlg = $("#admin"), row = (title, desc, status, buttons, kind) => `<div class="sheetrow"><div><b>${title}</b><div class="note">${desc}</div><div class="st">${status}</div>${fresh(kind)}</div><div class="btns">${buttons}</div></div>`;
   const ex = kind => { const d = EXTRA[kind].get(), p = S.ex[kind].pending;
     return d ? `✓ ${esc(d.fileName)} · last saved ${fmtWhen(new Date(d.savedAt))}` : p ? `Needs your OK to read ${esc(p.name)} again` : "Not added"; };
   const exBtns = kind => { const d = EXTRA[kind].get(), p = S.ex[kind].pending;
@@ -1375,19 +1394,21 @@ function openSheets(){
       : `<button class="btn ${d ? "" : "primary"}" data-ex-pick="${kind}">${d ? "Change" : "Add"}</button>${d ? `<button class="linkish" data-ex-rm="${kind}">Remove</button>` : ""}`; };
   dlg.innerHTML = `<div class="dlg"><h2>Sheets</h2>
     <p class="note">The workbooks this dashboard reads from your synced SharePoint folder. Changes to any of them show up (and publish) automatically.</p>
-    ${row("Tracking sheet", "Instrument runs that happened or are booked (Master Tracking Sheet → On Instrument Runs).", `✓ ${esc(S.fileName || "")} · last saved ${fmtWhen(S.fileTime)}`, `<button class="btn" id="sh-track">Change</button>`)}
-    ${row("Plan sheet", "Planned runs, machines and cartridge stock (Sample Prioritization → Alpha Run Weekly Plan).", ex("plan"), exBtns("plan"))}
+    ${row("Tracking sheet", "Instrument runs that happened or are booked (Master Tracking Sheet → On Instrument Runs).", `✓ ${esc(S.fileName || "")} · last saved ${fmtWhen(S.fileTime)}`, refBtn("track") + `<button class="btn" id="sh-track">Change</button>`, "track")}
+    ${row("Plan sheet", "Planned runs, machines and cartridge stock (Sample Prioritization → Alpha Run Weekly Plan).", ex("plan"), (S.planData ? refBtn("plan") : "") + exBtns("plan"), "plan")}
     ${row("Time requests", `Answers from the Alpha time request form (Microsoft Forms → Open in Excel).
         <label style="display:block;margin-top:6px">Form link, for the <b>Request time</b> button: <input id="formurl" value="${esc(store.get("formUrl") || "")}" placeholder="https://forms.office.com/…" style="width:100%;border:1px solid var(--rule);border-radius:5px;padding:5px 7px"></label>`,
-        ex("req"), exBtns("req"))}
-    ${row("Liquid handler sheet", "Liquid handler runs: up to 6 cartridges in one run a day (Liquid_Handler_Runs.xlsx).", ex("lh"), exBtns("lh"))}
-    <div class="actions"><button class="btn primary" data-close>Done</button></div></div>`;
+        ex("req"), (S.reqData ? refBtn("req") : "") + exBtns("req"), "req")}
+    ${row("Liquid handler sheet", "Liquid handler runs: up to 6 cartridges in one run a day (Liquid_Handler_Runs.xlsx).", ex("lh"), (S.lhData ? refBtn("lh") : "") + exBtns("lh"), "lh")}
+    <div class="actions"><span class="msg" id="m4"></span><button class="btn" id="checknow">Check sheets now</button><button class="btn primary" data-close>Done</button></div></div>`;
   dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  $("#checknow").onclick = async () => { msg("m4", "Checking…", true); await checkFiles(); openSheets(); msg("m4", "Up to date with the files on this computer.", true); };
   $("#formurl").onchange = e => { const v = e.target.value.trim(); store.set("formUrl", /^https:\/\//.test(v) ? v : null); rebuild(); autoPublish(); render(); };
   $("#sh-track").onclick = () => { dlg.close(); pickFile(); };
   dlg.querySelectorAll("[data-ex-pick]").forEach(b => b.onclick = () => pickExtra(b.dataset.exPick));
   dlg.querySelectorAll("[data-ex-re]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.exRe));
   dlg.querySelectorAll("[data-ex-rm]").forEach(b => b.onclick = () => removeExtra(b.dataset.exRm));
+  dlg.querySelectorAll("[data-refresh]").forEach(b => b.onclick = () => refreshSheet(b.dataset.refresh));
   if (!dlg.open) dlg.showModal();
 }
 function alertBar(t){ S.notice = t; }
@@ -1439,8 +1460,8 @@ function fileGate(error, handle){
   const r = $("#rec"); if (r) r.onclick = () => reconnect(handle);
 }
 // re-read when the synced file changes
-setInterval(async () => {
-  if (!S.handle || $("#admin").open) return;
+async function checkFiles(){
+  if (!S.handle) return;
   try {
     const f = await S.handle.getFile(); S.checkedAt = Date.now();
     if (f.lastModified !== S.fileMod && document.activeElement?.id !== "q") { await readFile(f); render(); autoPublish(); }
@@ -1450,7 +1471,10 @@ setInterval(async () => {
     const p = await h.getFile();
     if (p.lastModified !== S.ex[kind].mod && document.activeElement?.id !== "q") { await readExtraFile(kind, p); rebuild(); render(); autoPublish(); }
   } catch {}
-}, 30e3);
+}
+setInterval(() => { if (!$("#admin").open) checkFiles(); }, 30e3);
+// coming back to the tab (e.g. after editing in Excel) checks straight away
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("#admin").open) checkFiles(); });
 async function fileBoot(){
   // a viewer link carries the key after #k= — keep it in this browser and tidy the address bar
   const k = /[#&]k=([A-Za-z0-9_-]{40,})/.exec(location.hash)?.[1];
