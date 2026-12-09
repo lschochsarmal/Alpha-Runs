@@ -129,7 +129,7 @@ aside .todaynotes h3{font-size:16px}
 .runbox h2{margin:10px 0 4px;font-size:20px;overflow-wrap:anywhere}
 .runbox .run-top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .runbox .when{margin:0;font-size:13px;color:var(--ink-2)} .runbox .hint{color:var(--ink-3);font-size:12px}
-.runbox .desc{font-size:13px;background:var(--paper);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
+.runbox .desc,.dlg .desc{font-size:13px;background:var(--paper);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
 .runbox dl.all{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px;margin:12px 0 0;max-height:46vh;overflow:auto}
 .runbox dl.all dt{color:var(--ink-3)} .runbox dl.all dd{margin:0;overflow-wrap:anywhere}
 .batchrun table.carts td{padding:5px 4px;vertical-align:middle}
@@ -184,7 +184,25 @@ aside .todaynotes h3{font-size:16px}
 .dow,.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
 .dow div{padding:8px 10px;font-size:12px;color:var(--ink-2);border-bottom:1px solid var(--rule)}
 .day{position:relative;min-height:112px;border-right:1px solid var(--rule-2);border-bottom:1px solid var(--rule-2);padding:6px 8px 8px;text-align:left;background:none;border-top:0;border-left:0;display:flex;flex-direction:column;gap:4px}
-.grid .day:nth-child(7n){border-right:0}
+.grid .day.eow{border-right:0}
+/* projects: one strip above each week, bars span the days they cover */
+.plane{grid-column:1/-1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-flow:row dense;gap:3px 0;padding:4px 0;border-bottom:1px solid var(--rule-2);background:var(--panel)}
+.pbar{margin:0 6px;min-width:0;text-align:left;font:600 12px/1.25 var(--font);color:#1d3b40;background:var(--p);border:1px solid color-mix(in srgb,var(--p) 55%,#1d3b40);border-radius:5px;padding:3px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.pbar:hover{filter:brightness(.97)}
+.pbar .pi{font-weight:400;color:#4a5f63}
+.pbar.cl{margin-left:0;border-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.pbar.cr{margin-right:0;border-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
+.projform{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;align-items:center;margin-top:14px}
+.projform input,.projform select,.projform textarea{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;background:#fff;font:inherit}
+.projform textarea{min-height:64px;resize:vertical}
+.projform .dates{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.swatches{display:flex;gap:6px}
+.swatches label{width:26px;height:26px;border-radius:50%;background:var(--p);border:1px solid color-mix(in srgb,var(--p) 55%,#1d3b40);cursor:pointer;position:relative}
+.swatches input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.swatches label:has(input:checked){box-shadow:0 0 0 2px #fff,0 0 0 4px var(--teal)}
+.swatches label:has(input:focus-visible){outline:2px solid var(--teal);outline-offset:3px}
+.projrow{display:flex;align-items:center;gap:8px;padding:7px 9px;margin-top:6px;border-radius:6px;background:var(--p);border:1px solid color-mix(in srgb,var(--p) 55%,#1d3b40);font-size:13px;cursor:pointer;width:100%;text-align:left}
+.projrow .pd{margin-left:auto;color:#4a5f63;font-size:12px;white-space:nowrap}
 .day:hover{background:#F7F9FA}
 .day.past{background:var(--past)}
 .day.past:hover{background:#E8EBED}
@@ -223,6 +241,7 @@ aside .todaynotes h3{font-size:16px}
   .slots{gap:1px}
   .num{font-size:13px}
   .dow div{padding:6px 4px}
+  .pbar{margin:0 2px;padding:2px 4px;font-size:10px}
 }
 
 /* Side panel */
@@ -793,7 +812,8 @@ function calendar(){
   let cells = "";
   for (let n = 0; n < weeks * 7; n++) {
     const d = addDays(start, n), k = dkey(d), carts = (S.byDay.get(k) || []).filter(c => inView(c) && !S.hidden.has(c.inst));
-    const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel"].filter(Boolean).join(" ");
+    if (n % 7 === 0) cells += projLane(d);
+    const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel", n % 7 === 6 && "eow"].filter(Boolean).join(" ");
     const lines = vInsts().filter(i => !S.hidden.has(i.name)).map(i => {
       const cs = carts.filter(c => c.inst === i.name);
       if (!cs.length) return "";
@@ -814,6 +834,7 @@ function calendar(){
       <button class="btn" id="next" aria-label="Next month">›</button>
       <h3>${m.toLocaleDateString([], { month: "long", year: "numeric" })}</h3>
       <button class="btn" id="tod">Today</button>
+      ${canNote() ? `<button class="btn" id="addproj" title="Add a project that spans several days">+ Project</button>` : ""}
       <span class="source">${monthCarts} cartridges this month</span>
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
@@ -1020,6 +1041,7 @@ function side(){
     const groups = vInsts().map(i => ({ i, cs: carts.filter(c => c.inst === i.name), on: activeOn(i, d) })).filter(g => g.cs.length || g.on);
     return `<h3>${fmtDate(d, {weekday:"long", day:"numeric", month:"long", year:"numeric"})}</h3>
       <div class="sub">${carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""} run or scheduled` : "Nothing run or scheduled"} · <button class="linkish" id="back">Back to overview</button></div>
+      ${dayProjects(S.selected)}
       ${notesBlock(S.selected)}
       ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
       ${groups.map(g => `<h4 class="ihead" style="--c:${g.i.color}">${esc(g.i.name)} <span>${g.on ? `${g.cs.length} of ${g.i.cap}` : "not in service"}</span></h4>
@@ -1050,6 +1072,8 @@ function wire(isAdmin){
     const r = e.target.closest("[data-run]"); if (r) return openRun(+r.dataset.run);
     const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
+  document.querySelectorAll(".plane [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
+  const ap = $("#addproj"); if (ap) ap.onclick = () => openProject(null, S.selected);
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
   document.querySelectorAll(".reqbanner [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -1065,11 +1089,92 @@ function wire(isAdmin){
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
   document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
 }
+/* Projects: a named stretch of days (e.g. "LOD study", "Customer samples") shown as a bar above the
+   weeks it covers. Kept with the daily notes (same encrypted file), one list per view. */
+const PROJ_COLORS = ["#CFE2F3", "#D4EBDD", "#E2DCF2", "#D2ECEA", "#F3E4CC", "#F1D9DF"];
+const pk = () => "proj:" + curView();
+const projects = () => (S.notes[pk()] || []).slice().sort((a, b) => a.from.localeCompare(b.from) || b.to.localeCompare(a.to));
+const projSpan = p => p.from === p.to ? fmtDate(new Date(p.from + "T00:00"))
+  : `${fmtDate(new Date(p.from + "T00:00"))} – ${fmtDate(new Date(p.to + "T00:00"))}`;
+function projLane(ws){
+  const a = dkey(ws), b = dkey(addDays(ws, 6));
+  const ps = projects().filter(p => p.from <= b && p.to >= a && !(p.inst && S.hidden.has(p.inst)));
+  if (!ps.length) return "";
+  return `<div class="plane">${ps.map(p => {
+    const s = Math.max(0, Math.round((new Date(p.from + "T00:00") - ws) / DAY)), e = Math.min(6, Math.round((new Date(p.to + "T00:00") - ws) / DAY));
+    return `<button class="pbar ${p.from < a ? "cl" : ""} ${p.to > b ? "cr" : ""}" style="grid-column:${s + 1}/${e + 2};--p:${p.color || PROJ_COLORS[0]}" data-proj="${esc(p.id)}" title="${esc(p.name)} · ${projSpan(p)}${p.inst ? " · " + esc(p.inst) : ""}${p.note ? "\n" + esc(p.note) : ""}">${p.from < a ? "‹ " : ""}${esc(p.name)}${p.inst ? ` <span class="pi">${esc(shortName(p.inst))}</span>` : ""}${p.to > b ? " ›" : ""}</button>`;
+  }).join("")}</div>`;
+}
+function dayProjects(k){
+  const ps = projects().filter(p => p.from <= k && p.to >= k);
+  if (!ps.length && !canNote()) return "";
+  return `<div class="dayproj"><h4 style="margin:14px 0 2px">Projects</h4>${ps.map(p => `<button class="projrow" style="--p:${p.color || PROJ_COLORS[0]}" data-proj="${esc(p.id)}"><b>${esc(p.name)}</b>${p.inst ? `<span>${esc(shortName(p.inst))}</span>` : ""}<span class="pd">${projSpan(p)}</span></button>`).join("")
+    || `<div class="empty" style="padding:2px 0">No project on this day.</div>`}${canNote() ? `<button class="linkish" style="margin-top:6px" data-newproj="${k}">Add a project starting this day</button>` : ""}</div>`;
+}
+function openProject(id, day){
+  const dlg = $("#run"), p = id ? projects().find(x => x.id === id) : null; if (id && !p) return;
+  const edit = canNote(), k = day || dkey(new Date());
+  const v = p || { name: "", from: k, to: dkey(addDays(new Date(k + "T00:00"), 4)), inst: "", color: PROJ_COLORS[projects().length % PROJ_COLORS.length], note: "" };
+  const runs = p ? S.runs.filter(c => inView(c) && dkey(c.date) >= p.from && dkey(c.date) <= p.to && (!p.inst || c.inst === p.inst)) : [];
+  if (!edit) {
+    dlg.innerHTML = `<div class="dlg"><span class="projrow" style="--p:${v.color};display:inline-flex;width:auto;cursor:default">Project</span>
+      <h2 style="margin-top:10px">${esc(v.name)}</h2><p class="when">${projSpan(v)}${v.inst ? ` · <strong style="color:${instOf(v.inst)?.color || "inherit"}">${esc(v.inst)}</strong>` : ""}</p>
+      ${v.note ? `<p class="desc">${esc(v.note)}</p>` : ""}
+      <p class="source">${runs.length} cartridge${runs.length === 1 ? "" : "s"} run or scheduled in this period${v.inst ? " on " + esc(v.inst) : ""}.</p>
+      <div class="actions"><button class="btn" id="pj-day">Go to the first day</button><button class="btn primary" id="pj-close">Close</button></div></div>`;
+  } else {
+    const insts = vInsts();
+    dlg.innerHTML = `<form class="dlg" id="pj-form"><h2>${p ? "Edit project" : "New project"}</h2>
+      <p class="note">Shows as a bar across the top of the days it covers. Everyone with the viewer link sees it.</p>
+      <div class="projform">
+        <label for="pj-name">Name</label><input id="pj-name" name="name" required maxlength="80" value="${esc(v.name)}" placeholder="e.g. LOD study, Customer X samples">
+        <label for="pj-from">Dates</label><span class="dates"><input id="pj-from" name="from" type="date" required value="${v.from}"> to <input name="to" type="date" required value="${v.to}" aria-label="Last day"></span>
+        <label for="pj-inst">Instrument</label><select id="pj-inst" name="inst">${insts.length > 1 ? `<option value="">All instruments</option>` : ""}${insts.map(i => `<option${i.name === v.inst ? " selected" : ""}${insts.length === 1 ? ` value=""` : ""}>${esc(i.name)}</option>`).join("")}</select>
+        <span>Colour</span><span class="swatches">${PROJ_COLORS.map((c, j) => `<label style="--p:${c}" title="Colour ${j + 1}"><input type="radio" name="color" value="${c}" ${c === v.color ? "checked" : ""} aria-label="Colour ${j + 1}"></label>`).join("")}</span>
+        <label for="pj-note">Notes</label><textarea id="pj-note" name="note" maxlength="500" placeholder="Optional">${esc(v.note || "")}</textarea>
+      </div>
+      ${p ? `<p class="source" style="margin-top:12px">${runs.length} cartridge${runs.length === 1 ? "" : "s"} run or scheduled in this period.</p>` : ""}
+      <div class="actions">${p ? `<button type="button" class="btn" id="pj-del" style="margin-right:auto;color:var(--danger)">Delete project</button>` : ""}<button type="button" class="btn" id="pj-close">Cancel</button><button class="btn primary">${p ? "Save changes" : "Add project"}</button></div></form>`;
+    const f = $("#pj-form");
+    f.onsubmit = async e => {
+      e.preventDefault();
+      let from = f.from.value, to = f.to.value; if (!from || !to) return; if (to < from) [from, to] = [to, from];
+      const item = { id: p?.id || b64url(crypto.getRandomValues(new Uint8Array(6))), name: f.name.value.trim(), from, to, inst: f.inst.value, color: f.color.value || PROJ_COLORS[0], note: f.note.value.trim(), at: Date.now() };
+      if (!item.name) return;
+      const btn = f.querySelector(".btn.primary"); btn.disabled = true; btn.textContent = "Saving…";
+      try { await changeNotes(n => { const l = (n[pk()] || []).filter(x => x.id !== item.id); l.push(item); n[pk()] = l; }); S.notice = null; }
+      catch (err) { S.notice = "Couldn't save the project: " + err.message + "."; }
+      dlg.close(); render();
+    };
+    const del = $("#pj-del"); if (del) del.onclick = async () => {
+      del.disabled = true; del.textContent = "Deleting…";
+      try { await changeNotes(n => { n[pk()] = (n[pk()] || []).filter(x => x.id !== p.id); }); }
+      catch (err) { S.notice = "Couldn't delete the project: " + err.message + "."; }
+      dlg.close(); render();
+    };
+  }
+  $("#pj-close").onclick = () => dlg.close();
+  const gd = $("#pj-day"); if (gd) gd.onclick = () => { dlg.close(); jumpTo(v.from); };
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+}
+// Clicking anywhere outside the calendar days and the side panel (or pressing Esc) goes back to the overview
+document.addEventListener("click", e => {
+  if (!S.selected || !document.contains(e.target) || document.querySelector("dialog[open]")) return;
+  if (e.target.closest(".day, .plane, #side, .calbar, header, dialog, button, a, input, select, textarea, label")) return;
+  S.selected = null; render();
+});
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || !S.selected || document.querySelector("dialog[open]") || e.target.closest?.("input, textarea, select")) return;
+  S.selected = null; render();
+});
 function wireSide(){
   document.querySelectorAll("#side [data-req]").forEach(r => { r.onclick = () => openRequest(+r.dataset.req); r.onkeydown = e => { if (e.key === "Enter") openRequest(+r.dataset.req); }; });
   document.querySelectorAll("#side tr[data-run]").forEach(r => { r.onclick = () => openRun(+r.dataset.run); r.onkeydown = e => { if (e.key === "Enter") openRun(+r.dataset.run); }; });
   wireNotes($("#side"));
   document.querySelectorAll("#side [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
+  document.querySelectorAll("#side [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
+  document.querySelectorAll("#side [data-newproj]").forEach(b => b.onclick = () => openProject(null, b.dataset.newproj));
   const back = $("#back"); if (back) back.onclick = () => { S.selected = null; render(); };
 }
 
