@@ -653,7 +653,7 @@ function buildRuns(){
         c.shifted = c.start > usual;
       }
       c.late = inst && dkey(c.date) === todayK && c.start + runMin(c.inst) > dayEnd(inst);   // won't finish within today's working hours
-      c.overlap = !c.est && c.start < p.end;
+      c.overlap = !c.est && c.start < p.end - 10;   // starting up to 10 min before the previous one is due to end is normal, not an overlap
       seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin(c.inst)) : p.end };
     }
   }
