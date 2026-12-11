@@ -169,6 +169,9 @@ aside .todaynotes h3{font-size:16px}
 .cell.live,.slot.live{background:var(--c);outline:2px solid var(--running);outline-offset:1px;animation:glow 2.4s ease-in-out infinite}
 .cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
 .cell.gone,.slot.gone{border-style:dashed;opacity:.35}
+.cell.booked,.slot.booked{border-color:#7E8E92;background:repeating-linear-gradient(45deg,#C9D3D5 0 2px,#EEF2F3 2px 5px);cursor:pointer}
+.bookrow{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;margin-top:6px;padding:7px 9px;border-radius:6px;border:1px solid #C9D3D5;background:repeating-linear-gradient(45deg,#F1F4F5 0 4px,#fff 4px 9px);font-size:13px;cursor:pointer}
+.bookrow .bt{font-weight:600;white-space:nowrap} .bookrow .bw{margin-left:auto;color:var(--ink-3);font-size:12px;white-space:nowrap}
 .cell.plan,.slot.plan{border-style:dashed;background:radial-gradient(circle,color-mix(in srgb,var(--c) 62%,#1d3b40) 0 22%,color-mix(in srgb,var(--c) 35%,#fff) 26%)}
 .cell.plan{background:radial-gradient(circle,color-mix(in srgb,var(--c) 62%,#1d3b40) 0 18%,color-mix(in srgb,var(--c) 35%,#fff) 22%)}
 @keyframes glow{50%{opacity:.55}}
@@ -678,17 +681,22 @@ const dayEnd = i => (i && i.lastEnd != null ? i.lastEnd : S.settings.lastEnd ?? 
    by the latest finish are "free", the rest "unused". Liquid handler runs are one batch: no time slots. */
 function slotLayout(i, d, cs, now = new Date()){
   const today = midnight(now), run = runMin(i.name), end = dayEnd(i);
+  const bks = bookingsOn(i.name, dkey(d));
   if (!activeOn(i, d) || i.batch) {
     const left = activeOn(i, d) ? slotsLeft(i, d, cs, now) : 0;
-    return [...cs.map(c => ({ c })), ...Array.from({ length: Math.max(0, i.cap - cs.length) }, (_, n) => ({ e: n < left ? "free" : "gone" }))];
+    return [...bks.map(b => ({ b })), ...cs.map(c => ({ c })), ...Array.from({ length: Math.max(0, i.cap - cs.length) }, (_, n) => ({ e: n < left ? "free" : "gone" }))];
   }
   const nowMin = +d === +today ? now.getHours() * 60 + now.getMinutes() : d < today ? 1e9 : -1;
   const out = []; let cursor = firstStartOf(i);
-  for (const c of cs.slice().sort((a, b) => (a.start ?? 0) - (b.start ?? 0))) {
-    const st = c.start ?? cursor;
+  // cartridges and booked time, in time order; a booking takes as many run-length slots as it covers (at least one)
+  const items = [...cs.map(c => ({ c, st: c.start ?? null })), ...bks.map(b => ({ b, st: b.from }))].sort((x, y) => (x.st ?? 0) - (y.st ?? 0));
+  for (const it of items) {
+    const st = it.st ?? cursor;
     for (let t = cursor; t + run <= st; t += run) out.push({ e: t < nowMin ? "gone" : "free", t });   // whole slots before it with nothing loaded
-    out.push({ c });
-    cursor = Math.max(cursor, st + run);
+    if (it.c) { out.push({ c: it.c }); cursor = Math.max(cursor, st + run); continue; }
+    const n = Math.max(1, Math.ceil((it.b.to - Math.max(st, cursor)) / run - 0.05));
+    for (let k = 0; k < n; k++) out.push({ b: it.b });
+    cursor = Math.max(cursor, it.b.to);
   }
   while (out.length < i.cap) {
     const t = Math.max(cursor, nowMin > 0 && nowMin < 1e9 ? nowMin : cursor);
@@ -704,11 +712,12 @@ function slotsLeft(i, d, cs, now = new Date()){
   const today = midnight(now);
   if (!activeOn(i, d) || d < today) return 0;
   const free = Math.max(0, i.cap - cs.length);
-  if (+d > +today) return free;
+  if (+d > +today) return i.batch && !cs.length && batchBlocked(i, d, firstStartOf(i)) ? 0 : free;
   const nowMin = now.getHours() * 60 + now.getMinutes();
   if (i.batch) {                 // cartridges can join today's run until it starts; with no run yet, one can still start if it finishes in the day
     if (cs.length) return nowMin < cs[0].start ? free : 0;
-    return Math.max(nowMin, firstStartOf(i)) + runMin(i.name) <= dayEnd(i) ? free : 0;
+    const st = Math.max(nowMin, firstStartOf(i));
+    return st + runMin(i.name) <= dayEnd(i) && !batchBlocked(i, d, st) ? free : 0;
   }
   const busyUntil = Math.max(firstStartOf(i), nowMin, ...cs.map(c => (c.start ?? 0) + runMin(c.inst)));
   return Math.min(free, Math.max(0, Math.floor((dayEnd(i) - busyUntil) / runMin(i.name))));
@@ -797,7 +806,9 @@ function bays(){
       if (!left) { const o = nextOpenDay(i, now); if (o) st += ` · next opening <b>${fmtDate(o.d)}</b>`; }
     }
     if (!off && i.retired) st += ` · leaving ${fmtDate(i.retired)}`;
-    const cells = slotLayout(i, today, mine, now).map(({ c, e, t }) => {
+    const bt = bookingsOn(i.name, dkey(today)); if (bt.length) st += `<br>Booked ${bt.map(b => `<b>${bookSpan(b)}</b>${b.title ? " " + esc(b.title) : ""}`).join(", ")}`;
+    const cells = slotLayout(i, today, mine, now).map(({ c, e, t, b }) => {
+      if (b) return `<span class="cell booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
       if (!c) return e === "free" ? `<span class="cell" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="cell gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
       const s = status(c, now);
       return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
@@ -855,8 +866,9 @@ function calendar(){
     const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel", n % 7 === 6 && "eow"].filter(Boolean).join(" ");
     const lines = vInsts().filter(i => !S.hidden.has(i.name)).map(i => {
       const cs = carts.filter(c => c.inst === i.name);
-      if (!cs.length) return "";
-      const slots = slotLayout(i, d, cs, now).map(({ c, e, t }) => {
+      if (!cs.length && !bookingsOn(i.name, k).length) return "";
+      const slots = slotLayout(i, d, cs, now).map(({ c, e, t, b }) => {
+        if (b) return `<span class="slot booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
         if (!c) return e === "free" ? `<span class="slot" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="slot gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
         const s = status(c, now);
         return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
@@ -873,12 +885,12 @@ function calendar(){
       <button class="btn" id="next" aria-label="Next month">›</button>
       <h3>${m.toLocaleDateString([], { month: "long", year: "numeric" })}</h3>
       <button class="btn" id="tod">Today</button>
-      ${canNote() ? `<button class="btn" id="addproj" title="Add a project that spans several days">+ Project</button>` : ""}
+      ${canNote() ? `<button class="btn" id="addproj" title="Add a project that spans several days">+ Project</button><button class="btn" id="addbook" title="Reserve an instrument for a block of time (maintenance, a demo, training…)">+ Book time</button>` : ""}
       <span class="source">${monthCarts} cartridges this month</span>
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -1081,6 +1093,7 @@ function side(){
     return `<h3>${fmtDate(d, {weekday:"long", day:"numeric", month:"long", year:"numeric"})}</h3>
       <div class="sub">${carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""} run or scheduled` : "Nothing run or scheduled"} · <button class="linkish" id="back">Back to overview</button></div>
       ${dayProjects(S.selected)}
+      ${dayBookings(S.selected)}
       ${notesBlock(S.selected)}
       ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
       ${groups.map(g => `<h4 class="ihead" style="--c:${g.i.color}">${esc(g.i.name)} <span>${g.on ? `${g.cs.length} of ${g.i.cap}` : "not in service"}</span></h4>
@@ -1096,7 +1109,7 @@ function side(){
   const recent = group(S.runs.filter(c => inView(c) && status(c, now) === "Completed").reverse()).slice(0, 6);
   const row = ({ c, n }) => `<div class="mini"><button class="linkish" data-jump="${dkey(c.date)}">${fmtDate(c.date)}</button><span>${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</span><strong style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</strong><span class="id">${instOf(c.inst)?.batch ? `run of ${n} cartridge${n > 1 ? "s" : ""}` : esc(label(c))}</span></div>`;
   const liveHtml = curView() === "lh" ? Object.values(live.reduce((a, c) => ((a[c.inst] = a[c.inst] || []).push(c), a), {})).map(batchCard).join("") : live.map(c => cartCard(c)).join("");
-  return `${todayNotes()}${reqList()}${live.length ? `<h3>Running now</h3>${liveHtml}<div style="height:14px"></div>` : ""}
+  return `${todayNotes()}${reqList()}${bookList()}${live.length ? `<h3>Running now</h3>${liveHtml}<div style="height:14px"></div>` : ""}
     <h3>Coming up</h3>${next.map(row).join("") || `<div class="empty">Nothing scheduled yet.</div>`}
     <h3 style="margin-top:18px">Recently completed</h3>${recent.map(row).join("") || `<div class="empty">No completed cartridges yet.</div>`}
     <p class="source" style="margin-top:16px">Click any day to see exactly what ran on it.</p>`;
@@ -1109,10 +1122,13 @@ function wire(isAdmin){
   $("#tod").onclick = () => jumpTo(dkey(new Date()));
   document.querySelectorAll(".day").forEach(b => b.onclick = e => {
     const r = e.target.closest("[data-run]"); if (r) return openRun(+r.dataset.run);
+    const bk = e.target.closest("[data-book]"); if (bk) return openBooking(bk.dataset.book);
     const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
   document.querySelectorAll(".plane [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
   const ap = $("#addproj"); if (ap) ap.onclick = () => openProject(null, S.selected);
+  const ab = $("#addbook"); if (ab) ab.onclick = () => openBooking(null, S.selected);
+  document.querySelectorAll(".bays [data-book]").forEach(el => el.onclick = () => openBooking(el.dataset.book));
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
   document.querySelectorAll(".reqbanner [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -1128,6 +1144,82 @@ function wire(isAdmin){
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
   document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
 }
+/* Booked time: an instrument reserved for a block of time that isn't a cartridge run (maintenance, a demo,
+   training, a service visit…). It takes up the time slots it covers, so they aren't counted as free and time
+   requests aren't suggested there. Kept with the daily notes (same encrypted file), under "book:all". */
+const BK = "book:all";
+const bookings = () => S.notes[BK] || [];
+const bookingsOn = (inst, k) => bookings().filter(b => b.inst === inst && b.date === k).sort((a, b) => a.from - b.from);
+const bookSpan = b => `${fmtTime(b.from)}–${fmtTime(b.to % 1440)}`;
+const bookTitle = b => `Booked ${bookSpan(b)}${b.title ? ": " + b.title : ""}${b.who ? " (" + b.who + ")" : ""}`;
+// a liquid handler run starting at st would clash with booked time that day
+const batchBlocked = (i, d, st) => bookingsOn(i.name, dkey(d)).some(b => b.from < st + runMin(i.name) && st < b.to);
+function dayBookings(k){
+  const list = vInsts().flatMap(i => bookingsOn(i.name, k));
+  if (!list.length && !canNote()) return "";
+  return `<div><h4 style="margin:14px 0 2px">Booked time</h4>${list.map(b => `<button class="bookrow" data-book="${esc(b.id)}"><span class="bt">${bookSpan(b)}</span><strong style="color:${instOf(b.inst)?.color || "inherit"}">${esc(shortName(b.inst))}</strong><span>${esc(b.title || "Booked")}</span>${b.who ? `<span class="bw">${esc(b.who)}</span>` : ""}</button>`).join("")
+    || `<div class="empty" style="padding:2px 0">No time booked on this day.</div>`}${canNote() ? `<button class="linkish" style="margin-top:6px" data-newbook="${k}">Book time on this day</button>` : ""}</div>`;
+}
+function bookList(){
+  const today = dkey(new Date()), soon = dkey(addDays(new Date(), 14)), names = vInsts().map(i => i.name);
+  const list = bookings().filter(b => names.includes(b.inst) && b.date >= today && b.date <= soon).sort((a, b) => a.date.localeCompare(b.date) || a.from - b.from);
+  if (!list.length) return "";
+  return `<h3>Booked time</h3>${list.slice(0, 8).map(b => `<button class="bookrow" data-book="${esc(b.id)}"><span class="bt">${fmtDate(new Date(b.date + "T00:00"))} ${bookSpan(b)}</span><strong style="color:${instOf(b.inst)?.color || "inherit"}">${esc(shortName(b.inst))}</strong><span>${esc(b.title || "Booked")}</span></button>`).join("")}<div style="height:14px"></div>`;
+}
+function openBooking(id, day){
+  const dlg = $("#run"), b = id ? bookings().find(x => x.id === id) : null; if (id && !b) return;
+  const edit = canNote(), insts = vInsts().filter(i => !i.retired || i.retired > midnight(new Date()));
+  const v = b || { inst: insts[0]?.name || "", date: day || dkey(new Date()), from: firstStartOf(insts[0]), to: firstStartOf(insts[0]) + 120, title: "", who: "", note: "" };
+  const clash = bb => (S.byDay.get(bb.date) || []).filter(c => c.inst === bb.inst && c.start != null && c.start < bb.to && bb.from < c.start + runMin(c.inst));
+  if (!edit) {
+    const cl = clash(v);
+    dlg.innerHTML = `<div class="dlg"><span class="bookrow" style="display:inline-flex;width:auto;cursor:default">Booked time</span>
+      <h2 style="margin-top:10px">${esc(v.title || "Instrument booked")}</h2>
+      <p class="when"><strong style="color:${instOf(v.inst)?.color || "inherit"}">${esc(v.inst)}</strong> · ${fmtDate(new Date(v.date + "T00:00"), { weekday: "long", day: "numeric", month: "long" })} · ${bookSpan(v)}${v.who ? ` · ${esc(v.who)}` : ""}</p>
+      ${v.note ? `<p class="desc">${esc(v.note)}</p>` : ""}${cl.length ? `<p class="source">Overlaps ${cl.length} cartridge run${cl.length > 1 ? "s" : ""}.</p>` : ""}
+      <div class="actions"><button class="btn" id="bk-day">See that day</button><button class="btn primary" id="bk-close">Close</button></div></div>`;
+  } else {
+    dlg.innerHTML = `<form class="dlg" id="bk-form"><h2>${b ? "Edit booked time" : "Book time on an instrument"}</h2>
+      <p class="note">For time on a machine that isn't a cartridge run: maintenance, a demo, training, a service visit. It blocks those slots on the calendar, and time requests won't be suggested there.</p>
+      <div class="projform">
+        <label for="bk-inst">Instrument</label><select id="bk-inst" name="inst">${insts.map(i => `<option${i.name === v.inst ? " selected" : ""}>${esc(i.name)}</option>`).join("")}</select>
+        <label for="bk-date">Date</label><input id="bk-date" name="date" type="date" required value="${v.date}">
+        <label for="bk-from">Time</label><span class="dates"><input id="bk-from" name="from" type="time" required value="${hhmm(v.from)}"> to <input name="to" type="time" required value="${hhmm(v.to % 1440)}" aria-label="End time"></span>
+        <label for="bk-title">What for</label><input id="bk-title" name="title" maxlength="80" value="${esc(v.title)}" placeholder="e.g. Maintenance, Demo for customer, Training">
+        <label for="bk-who">Booked by</label><input id="bk-who" name="who" maxlength="60" value="${esc(v.who || "")}" placeholder="Optional">
+        <label for="bk-note">Notes</label><textarea id="bk-note" name="note" maxlength="500" placeholder="Optional">${esc(v.note || "")}</textarea>
+      </div>
+      <p class="msg err" id="bk-msg" style="margin:10px 0 0"></p>
+      <div class="actions">${b ? `<button type="button" class="btn" id="bk-del" style="margin-right:auto;color:var(--danger)">Delete booking</button>` : ""}<button type="button" class="btn" id="bk-close">Cancel</button><button class="btn primary">${b ? "Save changes" : "Book time"}</button></div></form>`;
+    const f = $("#bk-form"), m = $("#bk-msg");
+    const read = () => ({ id: b?.id || b64url(crypto.getRandomValues(new Uint8Array(6))), inst: f.inst.value, date: f.date.value, from: excelMinutes(f.from.value), to: excelMinutes(f.to.value),
+      title: f.title.value.trim(), who: f.who.value.trim(), note: f.note.value.trim(), at: Date.now() });
+    const check = () => { const x = read(); if (x.from == null || x.to == null) return;
+      const cl = clash(x), other = bookingsOn(x.inst, x.date).filter(o => o.id !== x.id && o.from < x.to && x.from < o.to);
+      m.textContent = x.to <= x.from ? "The end time must be after the start." : cl.length ? `Heads up: this overlaps ${cl.length} cartridge run${cl.length > 1 ? "s" : ""} on ${x.inst} (${cl.map(c => label(c) + " " + span(c)).join(", ")}).`
+        : other.length ? `Heads up: ${x.inst} already has time booked then (${other.map(bookSpan).join(", ")}).` : ""; };
+    f.oninput = check; check();
+    f.onsubmit = async e => {
+      e.preventDefault(); const x = read();
+      if (x.from == null || x.to == null || x.to <= x.from) { m.textContent = "The end time must be after the start."; return; }
+      const btn = f.querySelector(".btn.primary"); btn.disabled = true; btn.textContent = "Saving…";
+      try { await changeNotes(n => { n[BK] = (n[BK] || []).filter(o => o.id !== x.id).concat(x); }); S.notice = null; }
+      catch (err) { S.notice = "Couldn't save the booking: " + err.message + "."; }
+      dlg.close(); render();
+    };
+    const del = $("#bk-del"); if (del) del.onclick = async () => {
+      del.disabled = true; del.textContent = "Deleting…";
+      try { await changeNotes(n => { n[BK] = (n[BK] || []).filter(o => o.id !== b.id); }); }
+      catch (err) { S.notice = "Couldn't delete the booking: " + err.message + "."; }
+      dlg.close(); render();
+    };
+  }
+  $("#bk-close").onclick = () => dlg.close();
+  const gd = $("#bk-day"); if (gd) gd.onclick = () => { dlg.close(); jumpTo(v.date); };
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+}
+
 /* Projects: a named stretch of days (e.g. "LOD study", "Customer samples") shown as a bar above the
    weeks it covers. Kept with the daily notes (same encrypted file), one list per view. */
 const PROJ_COLORS = ["#CFE2F3", "#D4EBDD", "#E2DCF2", "#D2ECEA", "#F3E4CC", "#F1D9DF"];
@@ -1214,6 +1306,8 @@ function wireSide(){
   document.querySelectorAll("#side [data-jump]").forEach(b => b.onclick = () => jumpTo(b.dataset.jump));
   document.querySelectorAll("#side [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
   document.querySelectorAll("#side [data-newproj]").forEach(b => b.onclick = () => openProject(null, b.dataset.newproj));
+  document.querySelectorAll("#side [data-book]").forEach(b => b.onclick = () => openBooking(b.dataset.book));
+  document.querySelectorAll("#side [data-newbook]").forEach(b => b.onclick = () => openBooking(null, b.dataset.newbook));
   const back = $("#back"); if (back) back.onclick = () => { S.selected = null; render(); };
 }
 
