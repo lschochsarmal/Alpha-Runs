@@ -533,10 +533,10 @@ const firstStartOf = i => (i && i.firstStart != null ? i.firstStart : S.settings
 function planRows(){
   const P = S.planData; if (!P?.rows?.length) return [];
   const today = midnight(new Date()), out = [];
-  const actual = new Map();               // day -> { ids:Set, count:{inst:n} }
+  const actual = new Map();               // day -> { ids:[{chain, used}], count:{inst:n} }
   for (const r of S.rows) {
-    const k = dkey(r.date); if (!actual.has(k)) actual.set(k, { ids: new Set(), count: {} });
-    const a = actual.get(k); const id = r.get("sampleId").trim().toLowerCase(); if (id) a.ids.add(id);
+    const k = dkey(r.date); if (!actual.has(k)) actual.set(k, { ids: [], count: {} });
+    const a = actual.get(k); const id = r.get("sampleId").trim(); if (id) a.ids.push({ chain: idChain(id), used: false });
     a.count[r.inst] = (a.count[r.inst] || 0) + 1;
   }
   const used = {};
@@ -544,8 +544,14 @@ function planRows(){
     .filter(p => p.d && p.inst && p.d >= today && !/cancel|complete|fail/i.test(p.status || ""))
     .sort((a, b) => a.d - b.d || (+a.slot || 9) - (+b.slot || 9));
   for (const p of rows) {
-    const k = dkey(p.d), a = actual.get(k) || { ids: new Set(), count: {} };
-    if (p.target && a.ids.has(String(p.target).trim().toLowerCase())) continue;
+    const k = dkey(p.d), a = actual.get(k) || { ids: [], count: {} };
+    /* same sample already in the tracking sheet that day? IDs match when one is the other plus extra parts:
+       "AL0018_NTC No Clean" (plan) = "AL0018" (tracking), "ALP0016_EXT1_PCR1_DIG" = "ALP0016_EXT1_PCR1_DIG";
+       but "ALP0016_EXT1" ≠ "ALP0016_EXT2". Each tracking row stands in for one planned row only. */
+    if (p.target) {
+      const pc = idChain(p.target), hit = pc.length && a.ids.find(x => !x.used && x.chain.length && (pc.includes(x.chain[0]) || x.chain.includes(pc[0])));
+      if (hit) { hit.used = true; continue; }
+    }
     const cap = instOf(p.inst)?.cap || 4, uk = k + "|" + p.inst;
     used[uk] = used[uk] || a.count[p.inst] || 0;
     if (used[uk] >= cap) continue;
