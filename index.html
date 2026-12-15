@@ -765,7 +765,7 @@ function parsePasted(text, hs){
 }
 function status(c, now = new Date()){
   const today = midnight(now);
-  if (c.planned) return "Planned";
+  if (c.planned && !c.fillStart) return "Planned";   // a planned run given a start time on the dashboard follows the clock like any other
   if (c.req) return "Scheduled";
   if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
   const s = new Date(+c.date + c.start * 6e4), e = new Date(+c.date + endOf(c) * 6e4);
