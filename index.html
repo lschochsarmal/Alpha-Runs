@@ -209,6 +209,8 @@ aside .todaynotes h3{font-size:16px}
 .projform textarea{min-height:64px;resize:vertical}
 .projform .fromsheet{color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
 #run .dlg#fill-form{max-height:88vh;overflow:auto}
+.paste{margin:10px 0 4px;font-size:13px}.paste summary{cursor:pointer;color:var(--teal);font-weight:600}
+#fill-paste{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;font:12px/1.4 var(--font)}
 .projform .dates{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .swatches{display:flex;gap:6px}
 .swatches label{width:26px;height:26px;border-radius:50%;background:var(--p);border:1px solid color-mix(in srgb,var(--p) 55%,#1d3b40);cursor:pointer;position:relative}
@@ -729,14 +731,37 @@ const endOf = c => c.endM != null && c.endM > (c.start ?? -1) ? c.endM : c.start
    (encrypted on GitHub) under "fill:all", one entry per run; the sheet always wins where it has a value. */
 const FILL = "fill:all";
 const FILL_FIELDS = [["sampleId", "Sample ID"], ["sampleDesc", "Sample description"], ["species", "Organism"], ["operator", "Operator"],
-  ["lot", "Cartridge lot"], ["volume", "Volume loaded"], ["qc", "QC status"]];
+  ["lot", "Cartridge lot"], ["volume", "Volume loaded"], ["qc", "QC status"]];   // older entries were saved by these keys
 const fillList = () => S.notes?.[FILL] || [];
 const runKey = r => r.planned ? `p|${dkey(r.date)}|${r.inst}|${r.slot ?? ""}|${looseText(r.target) || "#" + r.r}` : rowKey(r);
+// the columns of the sheet a run comes from (tracking sheet, or the liquid handler sheet)
+const sheetHeaders = r => (viewOf(r.inst) === "lh" && S.lhData ? (S.lhData.values?.[0] || []) : S.headers || []).map(h => String(h ?? "").trim()).filter(Boolean);
+const sheetHas = (r, h) => r.all.some(([x, v]) => x === h && String(v).trim());
 function fillRow(r, f){
-  const added = [...FILL_FIELDS.filter(([k]) => !r.get(k) && f[k]).map(([k, h]) => [h, f[k]]),
-    ...(r.start == null && f.start != null ? [["Start time", fmtTime(f.start)]] : []), ...(f.end != null ? [["End time", fmtTime(f.end % 1440)]] : [])]
-    .map(([h, v]) => [h + " (added on the dashboard)", String(v)]);
-  return { ...r, get: k => r.get(k) || (FILL_FIELDS.some(([x]) => x === k) ? f[k] || "" : ""), all: [...r.all, ...added], raw: r };
+  const cols = f.cols || {}, hs = sheetHeaders(r), ix = colIndex(hs);
+  const fromCols = k => ix[k] >= 0 ? cols[hs[ix[k]]] || "" : "";
+  const added = [...Object.entries(cols).filter(([h, v]) => v && !sheetHas(r, h)),
+    ...FILL_FIELDS.filter(([k]) => f[k] && !r.get(k) && !(ix[k] >= 0 && cols[hs[ix[k]]])).map(([k, h]) => [h, f[k]]),
+    ...(r.start == null && f.start != null && !(ix.start >= 0 && cols[hs[ix.start]]) ? [["Start time", fmtTime(f.start)]] : []),
+    ...(f.end != null ? [["End time", fmtTime(f.end % 1440)]] : [])].map(([h, v]) => [h + " (added on the dashboard)", String(v)]);
+  return { ...r, get: k => r.get(k) || fromCols(k) || (FILL_FIELDS.some(([x]) => x === k) ? f[k] || "" : ""), all: [...r.all, ...added], raw: r };
+}
+/* Paste a run's details: "Label" and "value" on alternate lines (as copied from the run window or a form),
+   "Label: value" / "Label<tab>value" lines, or one tab-separated row copied straight from Excel (in column order). */
+function parsePasted(text, hs){
+  const known = new Map(hs.map(h => [looseText(h), h])); known.set("organism", "Organism"); known.set("species", "Organism"); known.set("endtime", "End time");
+  const lines = String(text).replace(/\r/g, "").split("\n").map(l => l.trim()).filter(Boolean), out = {};
+  if (lines.length <= 2) {                                    // a copied Excel row (maybe with its header row above)
+    const row = lines[lines.length - 1].split("\t");
+    if (row.length >= 4) { const head = lines.length === 2 ? lines[0].split("\t") : hs; head.forEach((h, n) => { const k = known.get(looseText(h)); if (k && row[n]?.trim()) out[k] = row[n].trim(); }); return out; }
+  }
+  for (let n = 0; n < lines.length; n++) {
+    const m = /^([^:\t]{2,40})[:\t]\s*(.+)$/.exec(lines[n]);
+    if (m && known.has(looseText(m[1])) && !known.has(looseText(lines[n]))) { out[known.get(looseText(m[1]))] = m[2].trim(); continue; }
+    const k = known.get(looseText(lines[n].replace(/\s*\(added on the dashboard\)$/, "")));
+    if (k && n + 1 < lines.length && !known.has(looseText(lines[n + 1]))) { out[k] = lines[n + 1]; n++; }
+  }
+  return out;
 }
 function status(c, now = new Date()){
   const today = midnight(now);
@@ -995,38 +1020,66 @@ function openRun(id){
   if (!dlg.open) dlg.showModal();
 }
 function openFill(c){
-  const dlg = $("#run"), r = c.row.raw || c.row, f = c.filled || {}, i = instOf(c.inst);
-  const field = (k, h) => {
-    const v = r.get(k);
-    if (v) return `<span>${esc(h)}</span><span class="fromsheet">${esc(v)} <span class="hint">(in the sheet)</span></span>`;
-    const extra = k === "species" ? ` list="orglist"` : k === "qc" ? ` list="qclist"` : "";
-    return k === "sampleDesc" ? `<label for="f-${k}">${esc(h)}</label><textarea id="f-${k}" name="${k}" maxlength="300">${esc(f[k] || "")}</textarea>`
-      : `<label for="f-${k}">${esc(h)}</label><input id="f-${k}" name="${k}" maxlength="120" value="${esc(f[k] || "")}"${extra}>`;
+  const dlg = $("#run"), r = c.row.raw || c.row, f = c.filled || {}, hs = sheetHeaders(r), ix = colIndex(hs);
+  const skip = new Set([ix.date, ix.instrument].filter(n => n >= 0).map(n => hs[n]));
+  const startH = ix.start >= 0 ? hs[ix.start] : null, legacy = h => { const k = Object.keys(ix).find(k => ix[k] >= 0 && hs[ix[k]] === h); return k ? f[k] : ""; };
+  const cur = h => (f.cols || {})[h] || legacy(h) || "";
+  const inputFor = h => {
+    const id = "fc-" + looseText(h), v = cur(h);
+    if (h === startH) return `<input id="${id}" data-col="${esc(h)}" type="time" value="${f.start != null ? hhmm(f.start) : ""}">`;
+    if (/description|notes/i.test(h)) return `<textarea id="${id}" data-col="${esc(h)}" maxlength="500">${esc(v)}</textarea>`;
+    return `<input id="${id}" data-col="${esc(h)}" maxlength="200" value="${esc(v)}"${/qc/i.test(h) ? ` list="qclist"` : ""}>`;
   };
-  const startFromSheet = r.start != null;
+  const rows = hs.filter(h => !skip.has(h)).map(h => {
+    const sv = r.all.find(([x, v]) => x === h && String(v).trim())?.[1] ?? (h === startH && r.start != null ? fmtTime(r.start) : null);
+    return sv != null ? `<span>${esc(h)}</span><span class="fromsheet">${esc(sv)} <span class="hint">(in the sheet)</span></span>`
+      : `<label for="fc-${looseText(h)}">${esc(h)}</label>${inputFor(h)}`;
+  });
+  const hasOrgCol = ix.species >= 0;
+  if (!hasOrgCol) rows.splice(Math.max(0, hs.filter(h => !skip.has(h)).findIndex(h => /description/i.test(h)) + 1), 0,
+    `<label for="fc-org">Organism</label><input id="fc-org" data-col="Organism" list="orglist" maxlength="80" value="${esc(f.species || "")}">`);
+  if (!startH) rows.push(r.start != null ? `<span>Start time</span><span class="fromsheet">${fmtTime(r.start)}</span>` : `<label for="fc-start">Start time</label><input id="fc-start" data-col="Start time" type="time" value="${f.start != null ? hhmm(f.start) : ""}">`);
+  rows.push(`<label for="fc-end">End time</label><span class="dates"><input id="fc-end" data-col="End time" type="time" value="${f.end != null ? hhmm(f.end % 1440) : ""}"><span class="hint">blank = start + ${runMin(c.inst) / 60} h</span></span>`);
   dlg.innerHTML = `<form class="dlg" id="fill-form"><h2>Fill in missing details</h2>
-    <p class="note">${esc(c.inst)} · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long" })}${c.planned ? " · planned run" : ""}. Only blanks in the sheet can be filled here; anything typed in the sheet later takes over. Saved on the dashboard (not in Excel) and shown to viewers.</p>
-    <div class="projform">
-      ${FILL_FIELDS.map(([k, h]) => field(k, h)).join("")}
-      ${startFromSheet ? `<span>Start time</span><span class="fromsheet">${fmtTime(r.start)} <span class="hint">(in the sheet)</span></span>`
-        : `<label for="f-start">Start time</label><input id="f-start" name="start" type="time" value="${f.start != null ? hhmm(f.start) : ""}">`}
-      <label for="f-end">End time</label><span class="dates"><input id="f-end" name="end" type="time" value="${f.end != null ? hhmm(f.end % 1440) : ""}"><span class="hint">blank = start + ${runMin(c.inst) / 60} h</span></span>
-    </div>
+    <p class="note">${esc(c.inst)} · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long" })}${c.planned ? " · planned run" : ""}. Every column the sheet leaves blank can be filled here; anything typed in the sheet later takes over. Saved on the dashboard (not in Excel) and shown to viewers.</p>
+    <details class="paste"><summary>Paste details instead</summary>
+      <p class="note" style="margin:6px 0">Paste a list of labels and values (each label on one line, its value on the next, or "Label: value"), or a row copied from Excel. Then click <b>Fill from paste</b> and check the boxes.</p>
+      <textarea id="fill-paste" rows="5" style="width:100%" placeholder="Operator&#10;LS&#10;FCC ID&#10;FCB-2000232&#10;…"></textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><button type="button" class="btn" id="fill-parse">Fill from paste</button><span class="msg" id="paste-msg"></span></div></details>
+    <div class="projform">${rows.join("")}</div>
     <datalist id="orglist">${ORGS.map(o => `<option value="${esc(o[0])}">`).join("")}</datalist>
     <datalist id="qclist"><option value="Pass"><option value="Fail"><option value="Pending"></datalist>
     <p class="msg err" id="fill-msg" style="margin:10px 0 0"></p>
     <div class="actions">${c.filled ? `<button type="button" class="btn" id="fill-clear" style="margin-right:auto;color:var(--danger)">Remove added details</button>` : ""}<button type="button" class="btn" id="fill-back">Back</button><button class="btn primary">Save details</button></div></form>`;
-  const fm = $("#fill-form"), id = c.id, key = c.key;
+  const fm = $("#fill-form"), key = c.key, inputs = () => [...fm.querySelectorAll("[data-col]")];
   const back = () => { buildRuns(); render(); const n = S.runs.find(x => x.key === key); n ? openRun(n.id) : dlg.close(); };
-  $("#fill-back").onclick = () => openRun(id);
+  $("#fill-back").onclick = () => openRun(c.id);
+  $("#fill-parse").onclick = () => {
+    const got = parsePasted($("#fill-paste").value, [...hs, ...(startH ? [] : ["Start time"])]); let n = 0, kept = 0;
+    for (const el of inputs()) {
+      let v = got[el.dataset.col]; if (v == null) continue;
+      if (el.type === "time") { const m = excelMinutes(v); if (m == null) continue; v = hhmm(m); }
+      el.value = v; n++;
+    }
+    for (const h of Object.keys(got)) if (!inputs().some(el => el.dataset.col === h) && !skip.has(h) && h !== "End time") kept++;
+    const pm = $("#paste-msg"); pm.className = "msg " + (n ? "ok" : "err");
+    pm.textContent = n ? `Filled ${n} box${n > 1 ? "es" : ""}${kept ? `; ${kept} already in the sheet, left as is` : ""}. Check them, then Save details.` : kept ? "Everything pasted is already in the sheet." : "Couldn't find any column names in that. Paste labels and values, one per line.";
+  };
   fm.onsubmit = async e => {
     e.preventDefault();
-    const x = { key, at: Date.now() };
-    for (const [k] of FILL_FIELDS) if (fm[k] && fm[k].value.trim()) x[k] = fm[k].value.trim();
-    if (fm.start && fm.start.value) x.start = excelMinutes(fm.start.value);
-    if (fm.end.value) { x.end = excelMinutes(fm.end.value); const st = x.start ?? r.start ?? c.start; if (st != null && x.end <= st) { $("#fill-msg").textContent = "The end time must be after the start."; return; } }
+    const x = { key, at: Date.now(), cols: {} };
+    for (const el of inputs()) {
+      const h = el.dataset.col, v = el.value.trim(); if (!v) continue;
+      if (h === "End time") x.end = excelMinutes(v);
+      else if (h === startH || h === "Start time") { x.start = excelMinutes(v); if (startH) x.cols[startH] = fmtTime(x.start); }
+      else if (h === "Organism") x.species = v;
+      else x.cols[h] = v;
+    }
+    const st = x.start ?? r.start ?? c.start;
+    if (x.end != null && st != null && x.end <= st) { $("#fill-msg").textContent = "The end time must be after the start."; return; }
     const btn = fm.querySelector(".btn.primary"); btn.disabled = true; btn.textContent = "Saving…";
-    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); if (Object.keys(x).length > 2) n[FILL].push(x); }); S.notice = null; }
+    const empty = !Object.keys(x.cols).length && x.start == null && x.end == null && !x.species;
+    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); if (!empty) n[FILL].push(x); }); S.notice = null; }
     catch (err) { S.notice = "Couldn't save the details: " + err.message + "."; }
     back();
   };
