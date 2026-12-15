@@ -169,6 +169,8 @@ aside .todaynotes h3{font-size:16px}
 .cell.live,.slot.live{background:var(--c);outline:2px solid var(--running);outline-offset:1px;animation:glow 2.4s ease-in-out infinite}
 .cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
 .cell.gone,.slot.gone{border-style:dashed;opacity:.35}
+.cell.reqd,.slot.reqd{background:color-mix(in srgb,var(--c) 45%,#fff);border:1.5px dashed var(--running)}
+.pill.Requested{background:#FFF1CC;color:#6B4A00}
 .cell.booked,.slot.booked{border-color:#7E8E92;background:repeating-linear-gradient(45deg,#C9D3D5 0 2px,#EEF2F3 2px 5px);cursor:pointer}
 .bookrow{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;margin-top:6px;padding:7px 9px;border-radius:6px;border:1px solid #C9D3D5;background:repeating-linear-gradient(45deg,#F1F4F5 0 4px,#fff 4px 9px);font-size:13px;cursor:pointer}
 .bookrow .bt{font-weight:600;white-space:nowrap} .bookrow .bw{margin-left:auto;color:var(--ink-3);font-size:12px;white-space:nowrap}
@@ -660,10 +662,65 @@ function buildRuns(){
       seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin(c.inst)) : p.end };
     }
   }
+  placeRequests();
 }
+/* Approved time requests go straight into slots: from the 9:00 AM slot on the requested day (then 11:30, 2:00 …),
+   on the preferred instrument if one was chosen, otherwise whichever Alpha has the earliest free slot. A slot is
+   used only if it's clear of cartridges and booked time, the day's limit isn't reached, and the run finishes by the
+   latest finish (today: not before now). Whatever doesn't fit goes to the next workdays. Once the request's sample
+   IDs are in the tracking or plan sheet it counts as Scheduled and these placeholder cartridges disappear. */
+const REQ_FIRST = 540;   // 9:00 AM
+function placeRequests(){
+  S.reqPlaced = {};
+  const qs = requests().filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
+  if (!qs.length) return;
+  const now = new Date(), today = midnight(now), nowMin = now.getHours() * 60 + now.getMinutes();
+  const alpha = S.settings.instruments.filter(i => !i.batch && viewOf(i.name) === "alpha");
+  const added = [];
+  const firstSlot = (i, d) => {             // earliest start on day d for instrument i, or null
+    if (!activeOn(i, d)) return null;
+    const k = dkey(d), cs = (S.byDay.get(k) || []).filter(c => c.inst === i.name), run = runMin(i.name);
+    if (cs.length >= i.cap) return null;
+    const busy = [...cs.filter(c => c.start != null).map(c => [c.start, c.start + runMin(c.inst)]), ...bookingsOn(i.name, k).map(b => [b.from, b.to])];
+    const floor = Math.max(REQ_FIRST, +d === +today ? nowMin : 0), first = firstStartOf(i);
+    const cand = new Set(); for (let t = first; t + run <= dayEnd(i); t += run) if (t >= floor) cand.add(t);
+    for (const [, e] of busy) if (e >= floor) cand.add(e);                                   // right after another run, if it's off the usual grid
+    for (const t of [...cand].sort((a, b) => a - b)) if (t + run <= dayEnd(i) && !busy.some(([a, e]) => t < e - 10 && a < t + run - 10)) return t;
+    return null;
+  };
+  for (const q of qs) {
+    const pref = /^(ax|alpha)/i.test(q.inst) ? canon(q.inst) : null;
+    let insts = alpha.filter(i => !pref || i.name === pref); if (!insts.length) insts = alpha;
+    let need = q.count || 1, n = 0; const alloc = [];
+    for (let day = 0; day < 28 && need > 0; day++) {
+      const d = addDays(q.d, day); if (day && d.getDay() % 6 === 0) continue;   // don't spill onto weekends
+      for (;;) {
+        const opts = insts.map(i => ({ i, t: firstSlot(i, d) })).filter(o => o.t != null).sort((a, b) => a.t - b.t);
+        if (!opts.length || !need) break;
+        const { i, t } = opts[0], sid = q.samples[n] || "";
+        const vals = { sampleId: sid, sampleDesc: q.desc || "", operator: q.name || "", species: q.org || "" };
+        const all = [["From", "Approved time request"], ["Requested by", q.name], ["Sample ID", sid || "not given"], ["Organism", q.org], ["Description", q.desc], ["Run purpose", q.purpose], ["Notes", q.notes], ["Admin notes", q.admin]]
+          .filter(([, v]) => v !== "" && v != null).map(([h, v]) => [h, String(v)]);
+        const c = { date: d, start: t, inst: i.name, req: true, reqI: q.i, est: false, over: false, late: false, overlap: false,
+          row: { r: 2e7 + added.length, date: d, inst: i.name, start: t, get: key => vals[key] || "", all } };
+        const k = dkey(d); if (!S.byDay.has(k)) S.byDay.set(k, []); S.byDay.get(k).push(c);
+        added.push(c); alloc.push({ d, inst: i.name, t }); need--; n++;
+      }
+    }
+    S.reqPlaced[q.i] = { alloc, short: need, moved: alloc.some(a => +a.d !== +q.d) };
+  }
+  if (!added.length) return;
+  S.runs.push(...added);
+  S.runs.sort((a, b) => a.date - b.date || (a.start ?? 1e4) - (b.start ?? 1e4) || a.row.r - b.row.r);
+  for (const l of S.byDay.values()) l.sort((a, b) => (a.start ?? 1e4) - (b.start ?? 1e4) || a.row.r - b.row.r);
+  assignOrganisms();
+  S.runs.forEach((c, n) => c.id = n);
+}
+const placedText = p => p.alloc.map(a => `${fmtDate(a.d)} ${shortName(a.inst)} ${fmtTime(a.t)}`).join(", ");
 function status(c, now = new Date()){
   const today = midnight(now);
   if (c.planned) return "Planned";
+  if (c.req) return "Requested";
   if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
   const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin(c.inst) * 6e4);
   return now < s ? "Scheduled" : now < e ? "Running" : "Completed";
@@ -731,9 +788,9 @@ function nextOpenDay(i, now = new Date()){
 }
 const span = c => c.start == null ? "time not set" : `${c.est ? "~" : c.captWide ? "≈" : ""}${fmtTime(c.start)}–${fmtTime(endMin(c) % 1440)}`;
 const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : st === "Planned" ? "plan" : "sched";
+const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : st === "Planned" ? "plan" : st === "Requested" ? "reqd" : "sched";
 const label = c => c.row.get("sampleId") || c.row.get("fcc") || (c.planned ? "sample TBD" : "cartridge");
-const UPCOMING = ["Scheduled", "Today", "Planned"];
+const UPCOMING = ["Scheduled", "Today", "Planned", "Requested"];
 
 /* =========================  rendering  ========================= */
 // one small Admin entry under the title: sheets + sharing live behind it
@@ -811,7 +868,7 @@ function bays(){
       if (b) return `<span class="cell booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
       if (!c) return e === "free" ? `<span class="cell" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="cell gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
       const s = status(c, now);
-      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
     return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
       <h2>${esc(i.name)}${i.batch ? `<span class="kind">1 run/day · ${i.cap} at once</span>` : ""}</h2>
@@ -871,7 +928,7 @@ function calendar(){
         if (b) return `<span class="slot booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
         if (!c) return e === "free" ? `<span class="slot" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="slot gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
         const s = status(c, now);
-        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" data-run="${c.id}" title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
@@ -890,7 +947,7 @@ function calendar(){
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot reqd" style="--c:var(--ink-3)"></span>approved request <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -992,7 +1049,7 @@ function reqPlan(){
   const today = midnight(new Date()), reserved = {}, out = {};
   const alpha = S.settings.instruments.filter(i => !i.batch && viewOf(i.name) === "alpha");
   const free = (i, d) => slotsLeft(i, d, (S.byDay.get(dkey(d)) || []).filter(c => c.inst === i.name)) - (reserved[dkey(d) + "|" + i.name] || 0);
-  const qs = openReqs().slice().sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0));
+  const qs = openReqs().filter(q => q.st === "Pending").sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0));   // approved ones are already in slots
   // pass 1: every request gets what's free on the day it asked for; pass 2: the overflow goes to the next workdays
   const st = {};
   const take = (q, d) => {
@@ -1044,9 +1101,13 @@ function reqBanner(){
 }
 function reqMarks(k){
   if (curView() !== "alpha") return "";
-  const qs = openReqs().filter(q => q.date === k); if (!qs.length) return "";
+  const qs = openReqs().filter(q => q.date === k && !(q.st === "Approved" && S.reqPlaced?.[q.i]?.alloc.length)); if (!qs.length) return "";
   return qs.map(q => { const bad = reqFit(q);
     return `<span class="reqmark ${q.st}${bad ? " clash" : ""}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""}${bad ? "\n" + esc(bad) + ". " + esc(reqSuggest(q)) : ""}">${bad ? "⚠" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`; }).join("");
+}
+function placedLine(q){
+  const p = q.st === "Approved" && S.reqPlaced?.[q.i]; if (!p) return "";
+  return `<span class="sugg">${p.alloc.length ? `In slots: ${esc(placedText(p))}` : ""}${p.moved ? ` <b class="warn">(not all on the requested day)</b>` : ""}${p.short ? ` <b class="warn">${p.short} didn't fit in the next 4 weeks</b>` : ""}</span>`;
 }
 function reqList(){
   if (curView() !== "alpha" || !S.reqData) return "";
@@ -1054,7 +1115,7 @@ function reqList(){
   return `<h3 style="margin-top:6px">Time requests</h3><div class="sub" style="margin:0 0 4px">From ${esc(S.reqData.fileName)}, last saved ${fmtWhen(new Date(S.reqData.savedAt))}</div>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
     return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong>
       <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}</span>
-      ${fit ? `<span class="sugg"><b class="warn">${esc(fit)}.</b> ${esc(reqSuggest(q))}</span>` : ""}</div>`; }).join("")
+      ${fit ? `<span class="sugg"><b class="warn">${esc(fit)}.</b> ${esc(reqSuggest(q))}</span>` : ""}${placedLine(q)}</div>`; }).join("")
     : `<div class="empty">No open requests.</div>`}<div style="height:14px"></div>`;
 }
 function openRequest(i){
@@ -1070,6 +1131,7 @@ function openRequest(i){
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
       ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
       ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}</div>` : ""}
+    ${q.st === "Approved" && S.reqPlaced?.[q.i] ? (pl => `<div class="desc" style="margin:10px 0">${pl.alloc.length ? `<b>Put in slots automatically:</b><ul style="margin:6px 0 0;padding-left:18px">${pl.alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${esc(a.inst)} at ${fmtTime(a.t)}</li>`).join("")}</ul>` : "<b>No free slot in the next 4 weeks.</b>"}${pl.short && pl.alloc.length ? `<div class="warn">${pl.short} more didn't fit in the next 4 weeks.</div>` : ""}</div>`)(S.reqPlaced[q.i]) : ""}
     <dl class="all">${rows.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <p class="note" style="font-size:12px;color:var(--ink-2);margin-top:12px">To book it, add the cartridges to the Master Tracking Sheet. The request then shows as Scheduled here. To approve or decline, type it in a "Status" column of the form's Excel file.</p>
     <div class="actions">${q.d ? `<button class="btn" id="req-day">See that day</button>` : ""}<button class="btn primary" id="req-close">Close</button></div></div>`;
@@ -1130,6 +1192,7 @@ function wire(isAdmin){
   const ab = $("#addbook"); if (ab) ab.onclick = () => openBooking(null, S.selected);
   document.querySelectorAll(".bays [data-book]").forEach(el => el.onclick = () => openBooking(el.dataset.book));
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
+  document.querySelectorAll(".bays [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll(".reqbanner [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
   document.querySelectorAll("[data-colorby]").forEach(b => b.onclick = () => { store.set("colorBy", b.dataset.colorby); render(); });
