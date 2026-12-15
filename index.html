@@ -1159,12 +1159,14 @@ function requests(){
   const today = midnight(new Date());
   return R.map((q, i) => {
     const d = q.date ? new Date(q.date + "T00:00") : null;
-    // runs on the requested day by this person (operator initials or name) in the tracking or plan sheet count toward it
-    const mine = q.date && q.name ? [...S.rows.filter(r => dkey(r.date) === q.date && nameMatches(q.name, r.get("operator"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst })),
+    // the request sheet's own Status: Declined always stays declined
+    const sheetSt = /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes|accept/i.test(q.status) ? "Approved" : "Pending";
+    // runs on the requested day by this person (operator initials or name) count toward it, but only once the request is approved
+    const mine = (sheetSt === "Approved" || sheetSt === "Scheduled") && q.date && q.name ? [...S.rows.filter(r => dkey(r.date) === q.date && nameMatches(q.name, r.get("operator"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst })),
       ...(S.planData?.rows || []).filter(x => x.date === q.date && !/cancel/i.test(x.status) && nameMatches(q.name, x.operator)).map(x => ({ src: "plan", op: x.operator, inst: canon(x.machine) }))] : [];
     const byOp = Math.min(mine.length, q.count || 1);
-    const auto = (q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (mine.length && byOp >= (q.count || 1));
-    const st = auto ? "Scheduled" : /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes/i.test(q.status) ? "Approved" : "Pending";
+    const auto = sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (mine.length && byOp >= (q.count || 1)));
+    const st = auto ? "Scheduled" : sheetSt;
     return { ...q, i, d, st, auto, byOp, opRuns: mine };
   });
 }
