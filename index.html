@@ -169,7 +169,8 @@ aside .todaynotes h3{font-size:16px}
 .cell.live,.slot.live{background:var(--c);outline:2px solid var(--running);outline-offset:1px;animation:glow 2.4s ease-in-out infinite}
 .cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
 .cell.gone,.slot.gone{border-style:dashed;opacity:.35}
-.cell.reqd,.slot.reqd{background:color-mix(in srgb,var(--c) 45%,#fff);border:1.5px dashed var(--running)}
+.cell.reqd,.slot.reqd{border:1.5px dashed var(--running)}
+.reqmark.Scheduled{border-style:solid;border-color:#7FB58F;background:#E9F5EC;color:#1E5A33}
 .pill.Requested{background:#FFF1CC;color:#6B4A00}
 .cell.booked,.slot.booked{border-color:#7E8E92;background:repeating-linear-gradient(45deg,#C9D3D5 0 2px,#EEF2F3 2px 5px);cursor:pointer}
 .bookrow{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;margin-top:6px;padding:7px 9px;border-radius:6px;border:1px solid #C9D3D5;background:repeating-linear-gradient(45deg,#F1F4F5 0 4px,#fff 4px 9px);font-size:13px;cursor:pointer}
@@ -720,7 +721,7 @@ const placedText = p => p.alloc.map(a => `${fmtDate(a.d)} ${shortName(a.inst)} $
 function status(c, now = new Date()){
   const today = midnight(now);
   if (c.planned) return "Planned";
-  if (c.req) return "Requested";
+  if (c.req) return "Scheduled";
   if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
   const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin(c.inst) * 6e4);
   return now < s ? "Scheduled" : now < e ? "Running" : "Completed";
@@ -788,9 +789,9 @@ function nextOpenDay(i, now = new Date()){
 }
 const span = c => c.start == null ? "time not set" : `${c.est ? "~" : c.captWide ? "≈" : ""}${fmtTime(c.start)}–${fmtTime(endMin(c) % 1440)}`;
 const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : st === "Planned" ? "plan" : st === "Requested" ? "reqd" : "sched";
+const slotCls = st => st === "Running" ? "live" : st === "Completed" ? "done" : st === "Planned" ? "plan" : "sched";
 const label = c => c.row.get("sampleId") || c.row.get("fcc") || (c.planned ? "sample TBD" : "cartridge");
-const UPCOMING = ["Scheduled", "Today", "Planned", "Requested"];
+const UPCOMING = ["Scheduled", "Today", "Planned"];
 
 /* =========================  rendering  ========================= */
 // one small Admin entry under the title: sheets + sharing live behind it
@@ -868,7 +869,7 @@ function bays(){
       if (b) return `<span class="cell booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
       if (!c) return e === "free" ? `<span class="cell" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="cell gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
       const s = status(c, now);
-      return `<span class="cell ${slotCls(s)} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+      return `<span class="cell ${slotCls(s)}${c.req ? " reqd" : ""} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
     return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
       <h2>${esc(i.name)}${i.batch ? `<span class="kind">1 run/day · ${i.cap} at once</span>` : ""}</h2>
@@ -928,7 +929,7 @@ function calendar(){
         if (b) return `<span class="slot booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
         if (!c) return e === "free" ? `<span class="slot" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="slot gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
         const s = status(c, now);
-        return `<span class="slot ${slotCls(s)} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+        return `<span class="slot ${slotCls(s)}${c.req ? " reqd" : ""} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
@@ -947,7 +948,7 @@ function calendar(){
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot reqd" style="--c:var(--ink-3)"></span>approved request <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot sched reqd" style="--c:var(--ink-2)"></span>scheduled from a request <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -1101,10 +1102,12 @@ function reqBanner(){
 }
 function reqMarks(k){
   if (curView() !== "alpha") return "";
-  const qs = openReqs().filter(q => q.date === k && !(q.st === "Approved" && S.reqPlaced?.[q.i]?.alloc.length)); if (!qs.length) return "";
+  const qs = openReqs().filter(q => q.date === k); if (!qs.length) return "";
   return qs.map(q => { const bad = reqFit(q);
-    return `<span class="reqmark ${q.st}${bad ? " clash" : ""}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""}${bad ? "\n" + esc(bad) + ". " + esc(reqSuggest(q)) : ""}">${bad ? "⚠" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`; }).join("");
+    return `<span class="reqmark ${reqSt(q)}${bad ? " clash" : ""}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""} · ${reqSt(q)}${reqSt(q) === "Scheduled" ? " (in slots: " + esc(placedText(S.reqPlaced[q.i])) + ")" : ""}${bad ? "\n" + esc(bad) + ". " + esc(reqSuggest(q)) : ""}">${bad ? "⚠" : reqSt(q) === "Scheduled" ? "✓" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`; }).join("");
 }
+// an approved request that's been put into slots shows as Scheduled
+const reqSt = q => q.st === "Approved" && S.reqPlaced?.[q.i]?.alloc.length ? "Scheduled" : q.st;
 function placedLine(q){
   const p = q.st === "Approved" && S.reqPlaced?.[q.i]; if (!p) return "";
   return `<span class="sugg">${p.alloc.length ? `In slots: ${esc(placedText(p))}` : ""}${p.moved ? ` <b class="warn">(not all on the requested day)</b>` : ""}${p.short ? ` <b class="warn">${p.short} didn't fit in the next 4 weeks</b>` : ""}</span>`;
@@ -1113,7 +1116,7 @@ function reqList(){
   if (curView() !== "alpha" || !S.reqData) return "";
   const qs = openReqs();
   return `<h3 style="margin-top:6px">Time requests</h3><div class="sub" style="margin:0 0 4px">From ${esc(S.reqData.fileName)}, last saved ${fmtWhen(new Date(S.reqData.savedAt))}</div>${qs.length ? qs.slice(0, 10).map(q => { const fit = reqFit(q);
-    return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong>
+    return `<div class="mini req" data-req="${q.i}" tabindex="0"><span>${q.d ? fmtDate(q.d) : "no date"}</span><span class="pill ${reqSt(q)}">${reqSt(q)}</span><strong>${q.count || "?"}×</strong>
       <span class="id">${esc(q.name || "—")}${q.inst && !/no pref/i.test(q.inst) ? " · " + esc(shortName(canon(q.inst))) : ""}</span>
       ${fit ? `<span class="sugg"><b class="warn">${esc(fit)}.</b> ${esc(reqSuggest(q))}</span>` : ""}${placedLine(q)}</div>`; }).join("")
     : `<div class="empty">No open requests.</div>`}<div style="height:14px"></div>`;
@@ -1125,7 +1128,7 @@ function openRequest(i){
     ["Cartridges", q.count], ["Preferred instrument", q.inst], ["Latest acceptable date", q.latest ? fmtDate(new Date(q.latest + "T00:00")) : ""],
     ["Sample IDs", q.samples.join(", ")], ["Organism", q.org], ["Run purpose", q.purpose], ["Notes", q.notes], ["Status (in the sheet)", q.status], ["Admin notes", q.admin]].filter(([, v]) => v !== "" && v != null);
   dlg.innerHTML = `<div class="dlg runbox" style="--o:var(--running)">
-    <div class="run-top"><span class="pill ${q.st}">${q.st}${q.auto ? " · found in the tracking sheet" : ""}</span>${fit ? `<span class="pill Over">${fit}</span>` : ""}</div>
+    <div class="run-top"><span class="pill ${reqSt(q)}">${reqSt(q)}${q.auto ? " · found in the tracking sheet" : reqSt(q) !== q.st ? " · approved and put in slots" : ""}</span>${fit ? `<span class="pill Over">${fit}</span>` : ""}</div>
     <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
     ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
@@ -1157,7 +1160,7 @@ function side(){
       ${dayProjects(S.selected)}
       ${dayBookings(S.selected)}
       ${notesBlock(S.selected)}
-      ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${q.st}">${q.st}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
+      ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${reqSt(q)}">${reqSt(q)}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
       ${groups.map(g => `<h4 class="ihead" style="--c:${g.i.color}">${esc(g.i.name)} <span>${g.on ? `${g.cs.length} of ${g.i.cap}` : "not in service"}</span></h4>
         ${g.i.batch && g.cs.length ? batchCard(g.cs) : g.cs.map(c => cartCard(c)).join("") || `<div class="empty">No cartridges.</div>`}`).join("")}`;
   }
