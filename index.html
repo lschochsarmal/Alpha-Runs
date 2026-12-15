@@ -207,6 +207,8 @@ aside .todaynotes h3{font-size:16px}
 .projform{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;align-items:center;margin-top:14px}
 .projform input,.projform select,.projform textarea{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;background:#fff;font:inherit}
 .projform textarea{min-height:64px;resize:vertical}
+.projform .fromsheet{color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
+#run .dlg#fill-form{max-height:88vh;overflow:auto}
 .projform .dates{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .swatches{display:flex;gap:6px}
 .swatches label{width:26px;height:26px;border-radius:50%;background:var(--p);border:1px solid color-mix(in srgb,var(--p) 55%,#1d3b40);cursor:pointer;position:relative}
@@ -458,7 +460,7 @@ const FIELDS = {
   date: ["date"], start: ["starttime","start"], operator: ["operator"], instrument: ["instrument"],
   fcc: ["fccid"], layout: ["fcclayout"], sampleId: ["sampleid"], sampleDesc: ["sampledescription"],
   volume: ["volumeloaded"], qc: ["qcstatus"], version: ["instrumentrunversion"], notes: ["notes"],
-  species: ["organism", "species", "samplespecies"], position: ["position"], runId: ["runid"], protocol: ["protocolprogram", "protocol"]
+  species: ["organism", "species", "samplespecies"], lot: ["0.2mlcartridgelot", "cartridgelot"], position: ["position"], runId: ["runid"], protocol: ["protocolprogram", "protocol"]
 };
 const isLH = name => /^(lh|liquid)/i.test(String(name || "").trim());
 function parseLogRows(values, text, offset = 0){
@@ -563,12 +565,12 @@ function planRows(){
     if (used[uk] >= cap) continue;
     used[uk]++;
     const info = P.samples?.[String(p.target || "").trim().toLowerCase()] || {};
-    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "", species: info.species || "" };
+    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "", species: info.species || "", lot: p.lot || "" };
     const all = [["From", `${P.fileName || "plan sheet"}, slot ${p.slot ?? "?"}`], ["Target", p.target || "Sample TBD"], ["Status", p.status],
       ["Priority", info.priority], ["Species", info.species], ["Description", info.description], ["Sample type", info.type], ["Cleanup", info.cleanup],
       ["Run purpose", info.purpose], ["Cartridge lot", p.lot], ["Operator", p.operator], ["Notes", p.notes]]
       .filter(([, v]) => v !== "" && v != null).map(([h, v]) => [h, String(v)]);
-    out.push({ r: 1e7 + out.length, date: p.d, inst: p.inst, start: null, planned: true, priority: info.priority,
+    out.push({ r: 1e7 + out.length, date: p.d, inst: p.inst, start: null, planned: true, priority: info.priority, slot: p.slot, target: p.target,
       get: key => vals[key] || "", all });
   }
   return out;
@@ -601,7 +603,8 @@ function assignOrganisms(){
   for (const c of S.runs) {
     const id = c.row.get("sampleId"), look = id ? lookupSample(id) : {};
     c.extraDesc = !c.row.get("sampleDesc") && look.desc ? look.desc : "";
-    c.org = named(c.row.get("species")) || detectOrg(c.row.get("sampleDesc")) || detectOrg(id) || look.org
+    const typed = c.filled?.species && !(c.row.raw || c.row).get("species") ? c.filled.species.trim() : "";   // organism typed on the dashboard: taken as given
+    c.org = (typed && (detectOrg(typed) || typed)) || named(c.row.get("species")) || detectOrg(c.row.get("sampleDesc")) || detectOrg(id) || look.org
          || named(samples[id.trim().toLowerCase()]?.species);
     const b = baseId(c.row.get("sampleId")); if (c.org && b && c.org !== "Control") byBase[b] = byBase[b] || c.org;
   }
@@ -618,10 +621,13 @@ const slotColor = c => colorBy() === "organism" ? S.orgColors[c.org] : instOf(c.
 const orgChip = c => `<span class="org" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span>`;
 
 function buildRuns(){
+  const fills = Object.fromEntries(fillList().map(f => [f.key, f]));
   S.runs = [...S.rows, ...planRows()].map(r => {
-    const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: r, planned: !!r.planned };
+    const key = runKey(r), f = fills[key];
+    const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: f ? fillRow(r, f) : r, planned: !!r.planned, key };
+    if (f) { c.filled = f; if (r.start == null && f.start != null) { c.start = f.start; c.fillStart = true; } if (f.end != null) c.endM = f.end; }
     // no Start Time in the sheet: use the moment Volume Loaded was entered, if the dashboard saw it on the run's day
-    const cap = r.start == null && !r.planned ? S.starts?.[rowKey(r)] : null;
+    const cap = c.start == null && !r.planned ? S.starts?.[rowKey(r)] : null;
     if (cap && +midnight(new Date(cap.to)) === +r.date) {
       const t = new Date(cap.to); c.start = t.getHours() * 60 + t.getMinutes(); c.capt = cap; c.captWide = cap.to - cap.from > 10 * 6e4;
     }
@@ -648,9 +654,9 @@ function buildRuns(){
           c.start = p.batchStart ?? Math.max(first, floorFor(c));
           c.shifted = c.est && p.batchStart == null && floorFor(c) > first;
         }
-        c.late = dkey(c.date) === todayK && c.start + runMin(c.inst) > dayEnd(inst);
+        c.late = dkey(c.date) === todayK && endOf(c) > dayEnd(inst);
         c.overlap = false;
-        seen[c.inst] = { n: p.n + 1, end: c.start + runMin(c.inst), batchStart: p.batchStart ?? c.start };
+        seen[c.inst] = { n: p.n + 1, end: endOf(c), batchStart: p.batchStart ?? c.start };
         continue;
       }
       if (c.est) {
@@ -658,9 +664,9 @@ function buildRuns(){
         c.start = Math.max(usual, floorFor(c));
         c.shifted = c.start > usual;
       }
-      c.late = inst && dkey(c.date) === todayK && c.start + runMin(c.inst) > dayEnd(inst);   // won't finish within today's working hours
+      c.late = inst && dkey(c.date) === todayK && endOf(c) > dayEnd(inst);   // won't finish within today's working hours
       c.overlap = !c.est && c.start < p.end - 10;   // starting up to 10 min before the previous one is due to end is normal, not an overlap
-      seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, c.start + runMin(c.inst)) : p.end };
+      seen[c.inst] = { n: p.n + 1, end: c.start != null ? Math.max(p.end, endOf(c)) : p.end };
     }
   }
   placeRequests();
@@ -682,7 +688,7 @@ function placeRequests(){
     if (!activeOn(i, d)) return null;
     const k = dkey(d), cs = (S.byDay.get(k) || []).filter(c => c.inst === i.name), run = runMin(i.name);
     if (cs.length >= i.cap) return null;
-    const busy = [...cs.filter(c => c.start != null).map(c => [c.start, c.start + runMin(c.inst)]), ...bookingsOn(i.name, k).map(b => [b.from, b.to])];
+    const busy = [...cs.filter(c => c.start != null).map(c => [c.start, endOf(c)]), ...bookingsOn(i.name, k).map(b => [b.from, b.to])];
     const floor = Math.max(REQ_FIRST, +d === +today ? nowMin : 0), first = firstStartOf(i);
     const cand = new Set(); for (let t = first; t + run <= dayEnd(i); t += run) if (t >= floor) cand.add(t);
     for (const [, e] of busy) if (e >= floor) cand.add(e);                                   // right after another run, if it's off the usual grid
@@ -718,15 +724,29 @@ function placeRequests(){
   S.runs.forEach((c, n) => c.id = n);
 }
 const placedText = p => p.alloc.map(a => `${fmtDate(a.d)} ${shortName(a.inst)} ${fmtTime(a.t)}`).join(", ");
+const endOf = c => c.endM != null && c.endM > (c.start ?? -1) ? c.endM : c.start + runMin(c.inst);
+/* Details filled in on the dashboard for a run whose row in the sheet leaves them blank. Kept with the notes
+   (encrypted on GitHub) under "fill:all", one entry per run; the sheet always wins where it has a value. */
+const FILL = "fill:all";
+const FILL_FIELDS = [["sampleId", "Sample ID"], ["sampleDesc", "Sample description"], ["species", "Organism"], ["operator", "Operator"],
+  ["lot", "Cartridge lot"], ["volume", "Volume loaded"], ["qc", "QC status"]];
+const fillList = () => S.notes?.[FILL] || [];
+const runKey = r => r.planned ? `p|${dkey(r.date)}|${r.inst}|${r.slot ?? ""}|${looseText(r.target) || "#" + r.r}` : rowKey(r);
+function fillRow(r, f){
+  const added = [...FILL_FIELDS.filter(([k]) => !r.get(k) && f[k]).map(([k, h]) => [h, f[k]]),
+    ...(r.start == null && f.start != null ? [["Start time", fmtTime(f.start)]] : []), ...(f.end != null ? [["End time", fmtTime(f.end % 1440)]] : [])]
+    .map(([h, v]) => [h + " (added on the dashboard)", String(v)]);
+  return { ...r, get: k => r.get(k) || (FILL_FIELDS.some(([x]) => x === k) ? f[k] || "" : ""), all: [...r.all, ...added], raw: r };
+}
 function status(c, now = new Date()){
   const today = midnight(now);
   if (c.planned) return "Planned";
   if (c.req) return "Scheduled";
   if (c.start == null) return c.date < today ? "Completed" : +c.date === +today ? "Today" : "Scheduled";
-  const s = new Date(+c.date + c.start * 6e4), e = new Date(+s + runMin(c.inst) * 6e4);
+  const s = new Date(+c.date + c.start * 6e4), e = new Date(+c.date + endOf(c) * 6e4);
   return now < s ? "Scheduled" : now < e ? "Running" : "Completed";
 }
-const endMin = c => c.start == null ? null : c.start + runMin(c.inst);
+const endMin = c => c.start == null ? null : endOf(c);
 /* How many more cartridges can still run on this instrument on day d.
    The working day runs from the usual first start (6:30 AM) and every run must finish by 7:30 PM
    (the daily limit, e.g. 4 per instrument, still applies). Past days have none left;
@@ -777,7 +797,7 @@ function slotsLeft(i, d, cs, now = new Date()){
     const st = Math.max(nowMin, firstStartOf(i));
     return st + runMin(i.name) <= dayEnd(i) && !batchBlocked(i, d, st) ? free : 0;
   }
-  const busyUntil = Math.max(firstStartOf(i), nowMin, ...cs.map(c => (c.start ?? 0) + runMin(c.inst)));
+  const busyUntil = Math.max(firstStartOf(i), nowMin, ...cs.map(c => c.start == null ? runMin(c.inst) : endOf(c)));
   return Math.min(free, Math.max(0, Math.floor((dayEnd(i) - busyUntil) / runMin(i.name))));
 }
 function nextOpenDay(i, now = new Date()){
@@ -967,11 +987,54 @@ function openRun(id){
       : c.capt ? ` <span class="hint">(recorded automatically when Volume Loaded was entered${c.captWide ? `, sometime between ${fmtWhen(new Date(c.capt.from))} and ${fmtClock(c.capt.to)}: no admin dashboard was open to see it sooner` : ""})</span>` : ""}</p>
     ${x.get("sampleDesc") || c.extraDesc ? `<p class="desc">${esc(x.get("sampleDesc") || c.extraDesc)}${!x.get("sampleDesc") ? ` <span class="hint">(from the Master Tracking Sheet's sample tabs)</span>` : ""}</p>` : ""}
     <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <div class="actions"><button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
+    <div class="actions">${canNote() && !c.req ? `<button class="btn" id="run-fill" style="margin-right:auto">${c.filled ? "Edit added details" : "Fill in missing details"}</button>` : ""}<button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
   $("#run-close").onclick = () => dlg.close();
   $("#run-day").onclick = () => { dlg.close(); jumpTo(dkey(c.date)); };
+  const rf = $("#run-fill"); if (rf) rf.onclick = () => openFill(c);
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   if (!dlg.open) dlg.showModal();
+}
+function openFill(c){
+  const dlg = $("#run"), r = c.row.raw || c.row, f = c.filled || {}, i = instOf(c.inst);
+  const field = (k, h) => {
+    const v = r.get(k);
+    if (v) return `<span>${esc(h)}</span><span class="fromsheet">${esc(v)} <span class="hint">(in the sheet)</span></span>`;
+    const extra = k === "species" ? ` list="orglist"` : k === "qc" ? ` list="qclist"` : "";
+    return k === "sampleDesc" ? `<label for="f-${k}">${esc(h)}</label><textarea id="f-${k}" name="${k}" maxlength="300">${esc(f[k] || "")}</textarea>`
+      : `<label for="f-${k}">${esc(h)}</label><input id="f-${k}" name="${k}" maxlength="120" value="${esc(f[k] || "")}"${extra}>`;
+  };
+  const startFromSheet = r.start != null;
+  dlg.innerHTML = `<form class="dlg" id="fill-form"><h2>Fill in missing details</h2>
+    <p class="note">${esc(c.inst)} · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long" })}${c.planned ? " · planned run" : ""}. Only blanks in the sheet can be filled here; anything typed in the sheet later takes over. Saved on the dashboard (not in Excel) and shown to viewers.</p>
+    <div class="projform">
+      ${FILL_FIELDS.map(([k, h]) => field(k, h)).join("")}
+      ${startFromSheet ? `<span>Start time</span><span class="fromsheet">${fmtTime(r.start)} <span class="hint">(in the sheet)</span></span>`
+        : `<label for="f-start">Start time</label><input id="f-start" name="start" type="time" value="${f.start != null ? hhmm(f.start) : ""}">`}
+      <label for="f-end">End time</label><span class="dates"><input id="f-end" name="end" type="time" value="${f.end != null ? hhmm(f.end % 1440) : ""}"><span class="hint">blank = start + ${runMin(c.inst) / 60} h</span></span>
+    </div>
+    <datalist id="orglist">${ORGS.map(o => `<option value="${esc(o[0])}">`).join("")}</datalist>
+    <datalist id="qclist"><option value="Pass"><option value="Fail"><option value="Pending"></datalist>
+    <p class="msg err" id="fill-msg" style="margin:10px 0 0"></p>
+    <div class="actions">${c.filled ? `<button type="button" class="btn" id="fill-clear" style="margin-right:auto;color:var(--danger)">Remove added details</button>` : ""}<button type="button" class="btn" id="fill-back">Back</button><button class="btn primary">Save details</button></div></form>`;
+  const fm = $("#fill-form"), id = c.id, key = c.key;
+  const back = () => { buildRuns(); render(); const n = S.runs.find(x => x.key === key); n ? openRun(n.id) : dlg.close(); };
+  $("#fill-back").onclick = () => openRun(id);
+  fm.onsubmit = async e => {
+    e.preventDefault();
+    const x = { key, at: Date.now() };
+    for (const [k] of FILL_FIELDS) if (fm[k] && fm[k].value.trim()) x[k] = fm[k].value.trim();
+    if (fm.start && fm.start.value) x.start = excelMinutes(fm.start.value);
+    if (fm.end.value) { x.end = excelMinutes(fm.end.value); const st = x.start ?? r.start ?? c.start; if (st != null && x.end <= st) { $("#fill-msg").textContent = "The end time must be after the start."; return; } }
+    const btn = fm.querySelector(".btn.primary"); btn.disabled = true; btn.textContent = "Saving…";
+    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); if (Object.keys(x).length > 2) n[FILL].push(x); }); S.notice = null; }
+    catch (err) { S.notice = "Couldn't save the details: " + err.message + "."; }
+    back();
+  };
+  const clr = $("#fill-clear"); if (clr) clr.onclick = async () => {
+    clr.disabled = true;
+    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); }); } catch (err) { S.notice = "Couldn't remove the details: " + err.message + "."; }
+    back();
+  };
 }
 function orgLegend(m){
   const inMonth = S.runs.filter(c => inView(c) && c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear() && !S.hidden.has(c.inst));
@@ -1254,7 +1317,7 @@ function openBooking(id, day){
   const dlg = $("#run"), b = id ? bookings().find(x => x.id === id) : null; if (id && !b) return;
   const edit = canNote(), insts = vInsts().filter(i => !i.retired || i.retired > midnight(new Date()));
   const v = b || { inst: insts[0]?.name || "", date: day || dkey(new Date()), from: firstStartOf(insts[0]), to: firstStartOf(insts[0]) + 120, title: "", who: "", note: "" };
-  const clash = bb => (S.byDay.get(bb.date) || []).filter(c => c.inst === bb.inst && c.start != null && c.start < bb.to && bb.from < c.start + runMin(c.inst));
+  const clash = bb => (S.byDay.get(bb.date) || []).filter(c => c.inst === bb.inst && c.start != null && c.start < bb.to && bb.from < endOf(c));
   if (!edit) {
     const cl = clash(v);
     dlg.innerHTML = `<div class="dlg"><span class="bookrow" style="display:inline-flex;width:auto;cursor:default">Booked time</span>
@@ -2172,7 +2235,7 @@ async function loadNotes(){
     const box = await readNotesBox();
     const next = box ? JSON.parse(await decrypt(box, store.get("key"))) : {};
     const changed = JSON.stringify(next) !== JSON.stringify(S.notes);
-    S.notes = next; return changed;
+    S.notes = next; if (changed && S.rows.length) buildRuns(); return changed;
   } catch { return false; }
 }
 async function putNotes(obj){
