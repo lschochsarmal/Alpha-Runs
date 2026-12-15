@@ -156,6 +156,7 @@ aside .todaynotes h3{font-size:16px}
 .bay .lots{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 6px;font-size:12px}
 .bay .lots span{background:var(--paper);border:1px solid var(--rule-2);border-radius:10px;padding:2px 8px;color:var(--ink-2)}
 .bay .lots span.due{border-style:dashed;background:#fff}
+.bay .lots span.ext{background:#F3F0FA;border-color:#D9D1EE}
 .bay .lots b{color:var(--ink);font-weight:600}
 .bay .lots span.over{border-color:var(--danger);background:#FBE9E6;color:#7A2414} .bay .lots em{font-style:normal;font-weight:600}
 .stockwarn{margin-top:4px;color:#7A2414}
@@ -170,6 +171,11 @@ aside .todaynotes h3{font-size:16px}
 .cell.over,.slot.over{border-color:var(--danger);background:var(--danger)}
 .cell.gone,.slot.gone{border-style:dashed;opacity:.35}
 .cell.reqd,.slot.reqd{border:1.5px dashed var(--running)}
+/* cartridges from a time request: an amber dot on the top corner */
+.slot.fromreq,.cell.fromreq{position:relative}
+.slot.fromreq::after,.cell.fromreq::after{content:"";position:absolute;top:-4px;right:-4px;width:7px;height:7px;border-radius:50%;background:var(--running);border:1.5px solid #fff;box-shadow:0 0 0 .5px rgba(0,0,0,.25)}
+.cell.fromreq::after{width:9px;height:9px}
+.key .slot.fromreq::after{top:-3px;right:-3px;width:6px;height:6px}
 .reqmark.Scheduled{border-style:solid;border-color:#7FB58F;background:#E9F5EC;color:#1E5A33}
 .pill.Requested{background:#FFF1CC;color:#6B4A00}
 .cell.booked,.slot.booked{border-color:#7E8E92;background:repeating-linear-gradient(45deg,#C9D3D5 0 2px,#EEF2F3 2px 5px);cursor:pointer}
@@ -681,7 +687,18 @@ function buildRuns(){
 const REQ_FIRST = 540;   // 9:00 AM
 function placeRequests(){
   S.reqPlaced = {};
-  const qs = requests().filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
+  const all = requests();
+  // runs already in the sheets that belong to an accepted request (its sample IDs, or the requester's own runs that day) get the request marker too
+  for (const c of S.runs) delete c.reqI;
+  for (const q of all.filter(q => q.st === "Scheduled" || q.st === "Approved")) {
+    const ids = new Set(q.samples.map(looseText));
+    for (const c of S.runs) {
+      if (c.reqI != null) continue;
+      const sid = looseText(c.row.get("sampleId"));
+      if ((sid && ids.has(sid)) || (q.opRuns?.length && dkey(c.date) === q.date && nameMatches(q.name, c.row.get("operator")))) c.reqI = q.i;
+    }
+  }
+  const qs = all.filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
   if (!qs.length) return;
   const now = new Date(), today = midnight(now), nowMin = now.getHours() * 60 + now.getMinutes();
   const alpha = S.settings.instruments.filter(i => !i.batch && viewOf(i.name) === "alpha");
@@ -914,7 +931,7 @@ function bays(){
       if (b) return `<span class="cell booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
       if (!c) return e === "free" ? `<span class="cell" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="cell gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
       const s = status(c, now);
-      return `<span class="cell ${slotCls(s)}${c.req ? " reqd" : ""} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+      return `<span class="cell ${slotCls(s)}${c.req ? " reqd" : ""}${c.reqI != null ? " fromreq" : ""} ${c.over ? "over" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
     }).join("");
     return `<div class="bay ${off ? "off" : ""} ${live ? "running" : ""}" style="--c:${i.color}">
       <h2>${esc(i.name)}${i.batch ? `<span class="kind">1 run/day · ${i.cap} at once</span>` : ""}</h2>
@@ -922,6 +939,8 @@ function bays(){
       <div class="state">${st}</div></div>`;
   }).join("") + (curView() === "alpha" ? stockCard() : "") || `<div class="empty">No instruments yet.</div>`;
 }
+// Cartridge Lot values that mean "not from our cartridge stock" (another team's cartridges)
+const EXT_LOT = /assay|team|external|other|customer|borrow|loan|^n\/?a$|not ours/i;
 function stockCard(){
   const st = S.planData?.stock; if (!st) return "";
   const out = excelDate(st.runsOut), n = v => v === "" || v == null ? "—" : esc(v), today = midnight(new Date());
@@ -935,16 +954,20 @@ function stockCard(){
   const here = l => !l.date || arrive(l) <= today;
   const upcoming = (S.planData.rows || []).filter(x => /plan|sched/i.test(x.status) && x.date >= dkey(today));
   const lotOf = x => lots.find(l => looseText(l.lot) === looseText(x.lot));
+  // cartridges that aren't from our stock (another team's, e.g. "Assay"): listed, but not taken from our lots
+  const external = x => !lotOf(x) && EXT_LOT.test(String(x.lot || "").trim());
   for (const l of lots) { l.plans = upcoming.filter(x => lotOf(x) === l); l.free = (here(l) ? l.left : l.qty) - l.plans.length;
     l.early = l.date ? l.plans.filter(x => x.date < l.date) : []; }
-  const noLot = upcoming.filter(x => !String(x.lot || "").trim()), unknown = upcoming.filter(x => String(x.lot || "").trim() && !lotOf(x));
+  const noLot = upcoming.filter(x => !String(x.lot || "").trim()), ext = upcoming.filter(external), unknown = upcoming.filter(x => String(x.lot || "").trim() && !lotOf(x) && !external(x));
+  const extGroups = Object.entries(ext.reduce((a, x) => ((a[String(x.lot).trim()] = (a[String(x.lot).trim()] || 0) + 1), a), {}));
   const onHand = lots.filter(here).reduce((t, l) => t + Math.max(0, l.left), 0);
   const leftAll = lots.reduce((t, l) => t + l.free, 0) - noLot.length - unknown.length;
   const when = l => +arrive(l) === +addDays(today, 1) ? "tomorrow" : +arrive(l) === +today ? "today" : fmtDate(arrive(l));
   const chips = lots.filter(l => here(l) ? l.left > 0 || l.plans.length : true).sort((a, b) => (a.date || "").localeCompare(b.date || "")).map(l => {
     const over = l.free < 0;
     return `<span class="${here(l) ? "" : "due"}${over ? " over" : ""}" title="${l.plans.length} planned run${l.plans.length === 1 ? "" : "s"} use this lot${over ? `: ${-l.free} more than it has` : `, ${l.free} still free`}">
-      <b>${esc(l.lot)}</b> ${here(l) ? `${l.left} left` : `${l.qty} arriving ${when(l)}`} · ${l.plans.length} planned${over ? ` · <em>${-l.free} short</em>` : ""}</span>`; }).join("");
+      <b>${esc(l.lot)}</b> ${here(l) ? `${l.left} left` : `${l.qty} arriving ${when(l)}`} · ${l.plans.length} planned${over ? ` · <em>${-l.free} short</em>` : ""}</span>`; }).join("")
+    + extGroups.map(([name, k]) => `<span class="ext" title="Not from our cartridge stock, so not counted against it"><b>${esc(name)}</b> ${k} planned · not our stock</span>`).join("");
   const warn = [
     ...lots.filter(l => l.free < 0).map(l => `${esc(l.lot)} has ${-l.free} more run${l.free === -1 ? "" : "s"} planned than cartridges`),
     ...lots.filter(l => l.early.length).map(l => `${l.early.length} run${l.early.length > 1 ? "s" : ""} on ${esc(l.lot)} planned before it arrives (${[...new Set(l.early.map(x => fmtDate(new Date(x.date + "T00:00"))))].join(", ")})`),
@@ -953,7 +976,7 @@ function stockCard(){
   return `<div class="bay stock" style="--c:var(--ink-3)">
     <h2>Cartridges</h2><div class="big">${onHand}<span> on hand</span></div>
     <div class="lots">${chips}</div>
-    <div class="state">${upcoming.length} scheduled · ${leftAll >= 0 ? `${leftAll} left to schedule` : `${-leftAll} more planned than you'll have`}${lots.some(l => !here(l)) ? " (incoming lots included)" : ""}
+    <div class="state">${upcoming.length - ext.length} scheduled${ext.length ? ` (+${ext.length} ${esc(extGroups.map(g => g[0]).join(", "))})` : ""} · ${leftAll >= 0 ? `${leftAll} left to schedule` : `${-leftAll} more planned than you'll have`}${lots.some(l => !here(l)) ? " (incoming lots included)" : ""}
       ${warn.length ? `<div class="stockwarn">${warn.map(w => `<div>⚠ ${w}</div>`).join("")}</div>` : ""}</div></div>`;
 }
 
@@ -974,7 +997,7 @@ function calendar(){
         if (b) return `<span class="slot booked" data-book="${esc(b.id)}" title="${esc(bookTitle(b))}"></span>`;
         if (!c) return e === "free" ? `<span class="slot" title="Free${t != null ? " from " + fmtTime(t) : ""}"></span>` : `<span class="slot gone" title="Unused${t != null ? " (" + fmtTime(t) + " slot)" : ""}"></span>`;
         const s = status(c, now);
-        return `<span class="slot ${slotCls(s)}${c.req ? " reqd" : ""} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
+        return `<span class="slot ${slotCls(s)}${c.req ? " reqd" : ""}${c.reqI != null ? " fromreq" : ""} ${c.over ? "over" : ""} ${c.late && s !== "Completed" ? "late" : ""}" style="--c:${slotColor(c)}" ${c.req ? `data-req="${c.reqI}"` : `data-run="${c.id}"`} title="${esc(label(c))} · ${esc(c.org)} · ${span(c)} · ${s}"></span>`;
       }).join("");
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
@@ -993,7 +1016,7 @@ function calendar(){
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
         ${vInsts().map(i => `<label style="--c:${i.color}"><input type="checkbox" data-inst="${esc(i.name)}" ${S.hidden.has(i.name) ? "" : "checked"}><span class="sw"></span>${esc(i.name)}</label>`).join("")}
-        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot sched reqd" style="--c:var(--ink-2)"></span>scheduled from a request <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
+        <span class="key"><span class="slot done" style="--c:var(--ink-2)"></span>done <span class="slot live" style="--c:var(--ink-2)"></span>running <span class="slot sched" style="--c:var(--ink-2)"></span>scheduled <span class="slot plan" style="--c:var(--ink-2)"></span>planned <span class="slot" style="--c:var(--ink-3)"></span>free <span class="slot gone" style="--c:var(--ink-3)"></span>unused <span class="slot booked"></span>booked time <span class="slot sched reqd fromreq" style="--c:var(--ink-2)"></span>put in a slot from a request <span class="slot done fromreq" style="--c:var(--ink-2)"></span>run for a request <span class="slot late" style="--c:#fff"></span>ends after hours · ~ = estimated · ≈ = roughly (entered while no admin dashboard was open)</span>
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
@@ -1005,7 +1028,7 @@ function openRun(id){
   const c = S.runs[id]; if (!c) return;
   const dlg = $("#run"), st = status(c), i = instOf(c.inst), x = c.row;
   dlg.innerHTML = `<div class="dlg runbox" style="--o:${S.orgColors[c.org]}">
-    <div class="run-top"><span class="org big" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span><span class="pill ${st}">${st}${c.planned && x.priority ? " · priority " + esc(x.priority) : ""}</span>
+    <div class="run-top"><span class="org big" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span><span class="pill ${st}">${st}${c.planned && x.priority ? " · priority " + esc(x.priority) : ""}</span>${c.reqI != null ? `<button class="pill Requested" id="run-req" style="border:0;cursor:pointer">Time request · ${esc((requests().find(q => q.i === c.reqI)?.name || "").split(/\s+/)[0])} ›</button>` : ""}
       ${c.over ? `<span class="pill Over">over ${i?.cap || 4}/day</span>` : ""}${c.overlap ? `<span class="pill Over">overlaps previous</span>` : ""}${c.late && status(c) !== "Completed" ? `<span class="pill Late">ends after ${fmtTime(dayEnd(i) % 1440)}, the end of the working day</span>` : ""}</div>
     <h2>${esc(x.get("sampleId") || (c.planned ? "Sample TBD" : "Cartridge"))}</h2>
     <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">${c.shifted ? "(estimated: not started yet, so moved to the next available time today)" : "(estimated from the day's order: no start time entered)"}</span>`
@@ -1016,6 +1039,7 @@ function openRun(id){
   $("#run-close").onclick = () => dlg.close();
   $("#run-day").onclick = () => { dlg.close(); jumpTo(dkey(c.date)); };
   const rf = $("#run-fill"); if (rf) rf.onclick = () => openFill(c);
+  const rq = $("#run-req"); if (rq) rq.onclick = () => openRequest(c.reqI);
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   if (!dlg.open) dlg.showModal();
 }
