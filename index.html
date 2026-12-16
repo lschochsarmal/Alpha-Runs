@@ -581,7 +581,7 @@ function planRows(){
     if (used[uk] >= cap) continue;
     used[uk]++;
     const info = P.samples?.[String(p.target || "").trim().toLowerCase()] || {};
-    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "", species: info.species || "", lot: p.lot || "" };
+    const vals = { sampleId: p.target || "", sampleDesc: info.description || "", operator: p.operator || "", species: info.species || "", lot: p.lot || "", notes: p.notes || "" };
     const all = [["From", `${P.fileName || "plan sheet"}, slot ${p.slot ?? "?"}`], ["Target", p.target || "Sample TBD"], ["Status", p.status],
       ["Priority", info.priority], ["Species", info.species], ["Description", info.description], ["Sample type", info.type], ["Cleanup", info.cleanup],
       ["Run purpose", info.purpose], ["Cartridge lot", p.lot], ["Operator", p.operator], ["Notes", p.notes]]
@@ -703,7 +703,7 @@ function placeRequests(){
     for (const c of S.runs) {
       if (c.reqI != null) continue;
       const sid = looseText(c.row.get("sampleId"));
-      if ((sid && ids.has(sid)) || (q.opRuns?.length && dkey(c.date) === q.date && nameMatches(q.name, c.row.get("operator")))) c.reqI = q.i;
+      if ((sid && ids.has(sid)) || (q.opRuns?.length && q.days.has(dkey(c.date)) && (nameMatches(q.name, c.row.get("operator")) || nameMatches(q.name, c.row.get("notes"))))) c.reqI = q.i;
     }
   }
   const qs = all.filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
@@ -1215,12 +1215,25 @@ function requests(){
     const ok = reqOk(q);                            // approved (and maybe split) by an admin on the dashboard
     if (sheetSt === "Pending" && ok) sheetSt = "Approved";
     // runs on the requested day by this person (operator initials or name) count toward it, but only once the request is approved
-    const mine = (sheetSt === "Approved" || sheetSt === "Scheduled") && q.date && q.name ? [...S.rows.filter(r => dkey(r.date) === q.date && nameMatches(q.name, r.get("operator"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst })),
-      ...(S.planData?.rows || []).filter(x => x.date === q.date && !/cancel/i.test(x.status) && nameMatches(q.name, x.operator)).map(x => ({ src: "plan", op: x.operator, inst: canon(x.machine) }))] : [];
+    /* Runs in the tracking or plan sheet that belong to this request (once it's approved): on the requested day or
+       any day the admin approved it for, run by the requester (Operator initials or name) or naming them in Notes;
+       or, on any day, one of the request's sample IDs. A plan row already in the tracking sheet counts once. */
+    const days = new Set([q.date, ...(ok?.alloc || []).map(a => a.date)].filter(Boolean));
+    const qIds = q.samples.map(idChain).filter(c => c.length);
+    const idHit = sid => { const c = idChain(sid); return c.length && qIds.some(x => x.includes(c[0]) || c.includes(x[0])); };
+    const ours = (date, op, notes, sid) => idHit(sid) || (days.has(date) && q.name && (nameMatches(q.name, op) || nameMatches(q.name, notes)));
+    let mine = [];
+    if (sheetSt === "Approved" || sheetSt === "Scheduled") {
+      const tr = S.rows.filter(r => ours(dkey(r.date), r.get("operator"), r.get("notes"), r.get("sampleId"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst, date: dkey(r.date), sid: r.get("sampleId") }));
+      const pl = (S.planData?.rows || []).filter(x => !/cancel/i.test(x.status) && ours(x.date, x.operator, x.notes, x.target))
+        .filter(x => !tr.some(t => t.date === x.date && t.sid && x.target && (idChain(t.sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(t.sid)[0]))))
+        .map(x => ({ src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target }));
+      mine = [...tr, ...pl];
+    }
     const byOp = Math.min(mine.length, q.count || 1);
     const auto = sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (mine.length && byOp >= (q.count || 1)));
     const st = auto ? "Scheduled" : sheetSt;
-    return { ...q, i, d, st, auto, byOp, opRuns: mine, ok, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
+    return { ...q, i, d, st, auto, byOp, opRuns: mine, days, ok, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
   });
 }
 const openReqs = () => { const today = midnight(new Date());
@@ -1319,7 +1332,7 @@ function openRequest(i){
     <div class="run-top"><span class="pill ${reqSt(q)}">${reqSt(q)}${q.auto ? (q.byOp >= (q.count || 1) ? ` · ${esc([...new Set(q.opRuns.map(x => x.op))].join(", "))} has runs that day` : " · found in the tracking sheet") : reqSt(q) !== q.st ? " · approved and put in slots" : ""}</span>${fit ? `<span class="pill Over">${fit}</span>` : ""}</div>
     <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
     ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
-    ${q.byOp ? `<p class="desc">${q.byOp >= (q.count || 1) ? "Matched" : `${q.byOp} of ${q.count} matched`}: ${q.opRuns.length} run${q.opRuns.length > 1 ? "s" : ""} on ${fmtDate(q.d)} by ${esc([...new Set(q.opRuns.map(x => x.op))].join(", "))} (${[...new Set(q.opRuns.map(x => x.src + " sheet"))].join(" and ")}), taken to be ${esc(q.name)}.</p>` : ""}
+    ${q.byOp ? `<p class="desc">${q.byOp >= (q.count || 1) ? "Matched" : `${q.byOp} of ${q.count} matched`}: ${q.opRuns.length} run${q.opRuns.length > 1 ? "s" : ""} on ${[...new Set(q.opRuns.map(x => x.date))].sort().map(k => fmtDate(new Date(k + "T00:00"))).join(", ")}${q.opRuns.some(x => x.op) ? " by " + esc([...new Set(q.opRuns.map(x => x.op).filter(Boolean))].join(", ")) : ""} (${[...new Set(q.opRuns.map(x => x.src + " sheet"))].join(" and ")}), taken to be ${esc(q.name)}.</p>` : ""}
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
       ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
       ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}
