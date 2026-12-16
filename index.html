@@ -726,12 +726,8 @@ function placeRequests(){
     const pref = /^(ax|alpha)/i.test(q.inst) ? canon(q.inst) : null;
     let insts = alpha.filter(i => !pref || i.name === pref); if (!insts.length) insts = alpha;
     let need = (q.count || 1) - (q.byOp || 0), n = q.byOp || 0; const alloc = [];
-    for (let day = 0; day < 28 && need > 0; day++) {
-      const d = addDays(q.d, day); if (day && d.getDay() % 6 === 0) continue;   // don't spill onto weekends
-      for (;;) {
-        const opts = insts.map(i => ({ i, t: firstSlot(i, d) })).filter(o => o.t != null).sort((a, b) => a.t - b.t);
-        if (!opts.length || !need) break;
-        const { i, t } = opts[0], sid = q.samples[n] || "";
+    const put = (i, d, t) => {
+        const sid = q.samples[n] || "";
         const vals = { sampleId: sid, sampleDesc: q.desc || "", operator: q.name || "", species: q.org || "" };
         const all = [["From", "Approved time request"], ["Requested by", q.name], ["Sample ID", sid || "not given"], ["Organism", q.org], ["Description", q.desc], ["Run purpose", q.purpose], ["Notes", q.notes], ["Admin notes", q.admin]]
           .filter(([, v]) => v !== "" && v != null).map(([h, v]) => [h, String(v)]);
@@ -739,9 +735,22 @@ function placeRequests(){
           row: { r: 2e7 + added.length, date: d, inst: i.name, start: t, get: key => vals[key] || "", all } };
         const k = dkey(d); if (!S.byDay.has(k)) S.byDay.set(k, []); S.byDay.get(k).push(c);
         added.push(c); alloc.push({ d, inst: i.name, t }); need--; n++;
+    };
+    // the split the admin approved: those days and instruments first (if something has taken a slot since, the rest is placed as usual)
+    for (const a of q.ok?.alloc || []) {
+      const d = new Date(a.date + "T00:00"), i = alpha.find(x => x.name === a.inst); if (!i || d < today) continue;
+      for (let k = 0; k < a.n && need > 0; k++) { const t = firstSlot(i, d); if (t == null) break; put(i, d, t); }
+    }
+    for (let day = 0; day < 28 && need > 0; day++) {
+      const d = addDays(q.d, day); if (day && d.getDay() % 6 === 0) continue;   // don't spill onto weekends
+      for (;;) {
+        const opts = insts.map(i => ({ i, t: firstSlot(i, d) })).filter(o => o.t != null).sort((a, b) => a.t - b.t);
+        if (!opts.length || !need) break;
+        put(opts[0].i, d, opts[0].t);
       }
     }
-    S.reqPlaced[q.i] = { alloc, short: need, moved: alloc.some(a => +a.d !== +q.d) };
+    const okDays = new Set((q.ok?.alloc || []).map(a => a.date));
+    S.reqPlaced[q.i] = { alloc, short: need, moved: alloc.some(a => +a.d !== +q.d && !okDays.has(dkey(a.d))), okSplit: okDays.size > 1 || [...okDays].some(k => k !== q.date) };
   }
   if (!added.length) return;
   S.runs.push(...added);
@@ -1185,6 +1194,16 @@ function nameMatches(name, operator){
     return tw.some(x => x.length > 2 && w.includes(x)) || (tw.length === 2 && tw[0].length === 1 && w[0][0] === tw[0] && w.includes(tw[1]));
   });
 }
+/* An admin can approve a request on the dashboard, including a split over several days ("they asked for 8 on
+   Tuesday; 4 Tuesday + 4 Wednesday is OK"). Kept with the notes under "reqok:all", by the form's response ID.
+   The sheet's Status still wins if it says Declined. */
+const REQOK = "reqok:all";
+const reqKey = q => String(q.id || "") + "|" + (q.submitted || "") + "|" + looseText(q.name);
+const reqOk = q => (S.notes?.[REQOK] || []).find(o => o.rid === reqKey(q));
+async function approveRequest(q, alloc){
+  await changeNotes(n => { n[REQOK] = (n[REQOK] || []).filter(o => o.rid !== reqKey(q)).concat({ rid: reqKey(q), alloc: alloc.map(a => ({ date: dkey(a.d), inst: a.inst, n: a.n || 1 })), at: Date.now() }); });
+}
+async function unapproveRequest(q){ await changeNotes(n => { n[REQOK] = (n[REQOK] || []).filter(o => o.rid !== reqKey(q)); }); }
 function requests(){
   const R = S.reqData?.rows || []; if (!R.length) return [];
   const known = new Set([...S.rows.map(r => looseText(r.get("sampleId"))), ...(S.planData?.rows || []).map(p => looseText(p.target))].filter(Boolean));
@@ -1192,14 +1211,16 @@ function requests(){
   return R.map((q, i) => {
     const d = q.date ? new Date(q.date + "T00:00") : null;
     // the request sheet's own Status: Declined always stays declined
-    const sheetSt = /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes|accept/i.test(q.status) ? "Approved" : "Pending";
+    let sheetSt = /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes|accept/i.test(q.status) ? "Approved" : "Pending";
+    const ok = reqOk(q);                            // approved (and maybe split) by an admin on the dashboard
+    if (sheetSt === "Pending" && ok) sheetSt = "Approved";
     // runs on the requested day by this person (operator initials or name) count toward it, but only once the request is approved
     const mine = (sheetSt === "Approved" || sheetSt === "Scheduled") && q.date && q.name ? [...S.rows.filter(r => dkey(r.date) === q.date && nameMatches(q.name, r.get("operator"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst })),
       ...(S.planData?.rows || []).filter(x => x.date === q.date && !/cancel/i.test(x.status) && nameMatches(q.name, x.operator)).map(x => ({ src: "plan", op: x.operator, inst: canon(x.machine) }))] : [];
     const byOp = Math.min(mine.length, q.count || 1);
     const auto = sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (mine.length && byOp >= (q.count || 1)));
     const st = auto ? "Scheduled" : sheetSt;
-    return { ...q, i, d, st, auto, byOp, opRuns: mine };
+    return { ...q, i, d, st, auto, byOp, opRuns: mine, ok, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
   });
 }
 const openReqs = () => { const today = midnight(new Date());
@@ -1277,7 +1298,7 @@ function reqMarks(k){
 const reqSt = q => q.st === "Approved" && S.reqPlaced?.[q.i]?.alloc.length ? "Scheduled" : q.st;
 function placedLine(q){
   const p = q.st === "Approved" && S.reqPlaced?.[q.i]; if (!p) return "";
-  return `<span class="sugg">${p.alloc.length ? `In slots: ${esc(placedText(p))}` : ""}${p.moved ? ` <b class="warn">(not all on the requested day)</b>` : ""}${p.short ? ` <b class="warn">${p.short} didn't fit in the next 4 weeks</b>` : ""}</span>`;
+  return `<span class="sugg">${p.alloc.length ? `In slots: ${esc(placedText(p))}` : ""}${p.moved ? ` <b class="warn">(not all on the requested day)</b>` : p.okSplit ? " (split approved)" : ""}${p.short ? ` <b class="warn">${p.short} didn't fit in the next 4 weeks</b>` : ""}</span>`;
 }
 function reqList(){
   if (curView() !== "alpha" || !S.reqData) return "";
@@ -1301,12 +1322,23 @@ function openRequest(i){
     ${q.byOp ? `<p class="desc">${q.byOp >= (q.count || 1) ? "Matched" : `${q.byOp} of ${q.count} matched`}: ${q.opRuns.length} run${q.opRuns.length > 1 ? "s" : ""} on ${fmtDate(q.d)} by ${esc([...new Set(q.opRuns.map(x => x.op))].join(", "))} (${[...new Set(q.opRuns.map(x => x.src + " sheet"))].join(" and ")}), taken to be ${esc(q.name)}.</p>` : ""}
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
       ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
-      ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}</div>` : ""}
+      ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}
+      ${canNote() && planFor(q).alloc.length ? `<div style="margin-top:10px"><button class="btn primary" id="req-ok-split">Approve this split</button> <span class="hint">puts them in those slots now; type Approved in the sheet too if you like</span></div>` : ""}</div>` : ""}
+    ${q.okHere ? `<div class="desc" style="margin:10px 0">✓ Approved on the dashboard${(q.ok.alloc || []).length > 1 ? ` as a split: ${q.ok.alloc.map(a => `${a.n} on ${fmtDate(new Date(a.date + "T00:00"))} (${esc(shortName(a.inst))})`).join(" + ")}` : ""}, ${fmtWhen(new Date(q.ok.at))}.${canNote() ? ` <button class="linkish" id="req-unok">Undo approval</button>` : ""}</div>` : ""}
+    ${!q.okHere && q.st === "Approved" && S.reqPlaced?.[q.i]?.moved && canNote() ? `<div class="suggestbox">Not all of it fits on the requested day, so some cartridges were put on other days (below). <button class="btn" id="req-ok-move">Approve these days</button></div>` : ""}
     ${q.st === "Approved" && S.reqPlaced?.[q.i] ? (pl => `<div class="desc" style="margin:10px 0">${pl.alloc.length ? `<b>Put in slots automatically:</b><ul style="margin:6px 0 0;padding-left:18px">${pl.alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${esc(a.inst)} at ${fmtTime(a.t)}</li>`).join("")}</ul>` : "<b>No free slot in the next 4 weeks.</b>"}${pl.short && pl.alloc.length ? `<div class="warn">${pl.short} more didn't fit in the next 4 weeks.</div>` : ""}</div>`)(S.reqPlaced[q.i]) : ""}
     <dl class="all">${rows.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <p class="note" style="font-size:12px;color:var(--ink-2);margin-top:12px">To book it, add the cartridges to the Master Tracking Sheet. The request then shows as Scheduled here. To approve or decline, type it in a "Status" column of the form's Excel file.</p>
-    <div class="actions">${q.d ? `<button class="btn" id="req-day">See that day</button>` : ""}<button class="btn primary" id="req-close">Close</button></div></div>`;
+    <p class="note" style="font-size:12px;color:var(--ink-2);margin-top:12px">To book it, add the cartridges to the Master Tracking Sheet. The request then shows as Scheduled here. To approve or decline, type it in a "Status" column of the form's Excel file${canNote() ? `, or approve it here` : ""}.</p>
+    <div class="actions">${canNote() && q.st === "Pending" && !fit && q.d ? `<button class="btn" id="req-ok" style="margin-right:auto">Approve</button>` : ""}${q.d ? `<button class="btn" id="req-day">See that day</button>` : ""}<button class="btn primary" id="req-close">Close</button></div></div>`;
   $("#req-close").onclick = () => dlg.close();
+  const act = async (btn, fn) => { btn.disabled = true; btn.textContent = "Saving…";
+    try { await fn(); S.notice = null; } catch (err) { S.notice = "Couldn't save: " + err.message + "."; }
+    buildRuns(); render(); openRequest(i); };
+  const grouped = list => Object.values(list.reduce((m, a) => { const k = dkey(a.d) + "|" + a.inst; (m[k] ||= { d: a.d, inst: a.inst, n: 0 }).n += a.n || 1; return m; }, {}));
+  const ok1 = $("#req-ok-split"); if (ok1) ok1.onclick = () => act(ok1, () => approveRequest(q, planFor(q).alloc));
+  const ok2 = $("#req-ok"); if (ok2) ok2.onclick = () => act(ok2, () => approveRequest(q, planFor(q)?.alloc?.length ? planFor(q).alloc : [{ d: q.d, inst: "", n: q.count || 1 }]));
+  const ok3 = $("#req-ok-move"); if (ok3) ok3.onclick = () => act(ok3, () => approveRequest(q, grouped(S.reqPlaced[q.i].alloc)));
+  const un = $("#req-unok"); if (un) un.onclick = () => act(un, () => unapproveRequest(q));
   const rd = $("#req-day"); if (rd) rd.onclick = () => { dlg.close(); jumpTo(q.date); };
   dlg.querySelectorAll("[data-goday]").forEach(b => b.onclick = () => { dlg.close(); jumpTo(b.dataset.goday); });
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
