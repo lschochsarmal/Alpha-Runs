@@ -209,6 +209,9 @@ aside .todaynotes h3{font-size:16px}
 .pbar:hover{filter:brightness(.97)}
 .pbar .pi{font-weight:400;color:#4a5f63}
 .pbar.cl{margin-left:0;border-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.reqbar{margin:0 6px;min-width:0;text-align:left;display:block}
+.reqbar.cl{margin-left:0;border-left-width:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.reqbar.cr{margin-right:0;border-right-width:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .pbar.cr{margin-right:0;border-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .projform{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;align-items:center;margin-top:14px}
 .projform input,.projform select,.projform textarea{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;background:#fff;font:inherit}
@@ -1305,7 +1308,7 @@ function reqBanner(){
 }
 function reqMarks(k){
   if (curView() !== "alpha") return "";
-  const qs = openReqs().filter(q => q.date === k); if (!qs.length) return "";
+  const qs = openReqs().filter(q => q.date === k && !reqSpan(q)); if (!qs.length) return "";   // multi-day ones are a bar above the week
   return qs.map(q => { const bad = reqFit(q);
     return `<span class="reqmark ${reqSt(q)}${bad ? " clash" : ""}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s)${q.inst ? " · " + esc(q.inst) : ""} · ${reqSt(q)}${S.reqPlaced?.[q.i]?.alloc.length ? " (in slots: " + esc(placedText(S.reqPlaced[q.i])) + ")" : q.byOp ? " (runs by " + esc([...new Set(q.opRuns.map(x => x.op))].join(", ")) + ")" : ""}${bad ? "\n" + esc(bad) + ". " + esc(reqSuggest(q)) : ""}">${bad ? "⚠" : reqSt(q) === "Scheduled" ? "✓" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}</span>`; }).join("");
 }
@@ -1406,6 +1409,7 @@ function wire(isAdmin){
     const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
   document.querySelectorAll(".plane [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
+  document.querySelectorAll(".plane [data-req]").forEach(b => b.onclick = () => openRequest(+b.dataset.req));
   const ap = $("#addproj"); if (ap) ap.onclick = () => openProject(null, S.selected);
   const ab = $("#addbook"); if (ab) ab.onclick = () => openBooking(null, S.selected);
   document.querySelectorAll(".bays [data-book]").forEach(el => el.onclick = () => openBooking(el.dataset.book));
@@ -1508,11 +1512,27 @@ const pk = () => "proj:" + curView();
 const projects = () => (S.notes[pk()] || []).slice().sort((a, b) => a.from.localeCompare(b.from) || b.to.localeCompare(a.to));
 const projSpan = p => p.from === p.to ? fmtDate(new Date(p.from + "T00:00"))
   : `${fmtDate(new Date(p.from + "T00:00"))} – ${fmtDate(new Date(p.to + "T00:00"))}`;
+/* A request whose cartridges are on more than one day gets one bar across those days (in the strip above the week)
+   instead of a tag inside a single day: from the first to the last day with its cartridges, the requested day included. */
+function reqSpan(q){
+  if (curView() !== "alpha") return null;
+  const ks = new Set([q.date, ...S.runs.filter(c => c.reqI === q.i).map(c => dkey(c.date))].filter(Boolean));
+  if (ks.size < 2) return null;
+  const l = [...ks].sort(); return { from: l[0], to: l[l.length - 1] };
+}
+function reqBars(ws){
+  const a = dkey(ws), b = dkey(addDays(ws, 6));
+  return openReqs().map(q => ({ q, sp: reqSpan(q) })).filter(({ sp }) => sp && sp.from <= b && sp.to >= a).map(({ q, sp }) => {
+    const s = Math.max(0, Math.round((new Date(sp.from + "T00:00") - ws) / DAY)), e = Math.min(6, Math.round((new Date(sp.to + "T00:00") - ws) / DAY)), st = reqSt(q), bad = reqFit(q);
+    return `<button class="reqmark reqbar ${st}${bad ? " clash" : ""} ${sp.from < a ? "cl" : ""} ${sp.to > b ? "cr" : ""}" style="grid-column:${s + 1}/${e + 2}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s) · ${st}${S.reqPlaced?.[q.i]?.alloc.length ? " (in slots: " + esc(placedText(S.reqPlaced[q.i])) + ")" : ""}">${sp.from < a ? "‹ " : ""}${bad ? "⚠" : st === "Scheduled" ? "✓" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}${sp.to > b ? " ›" : ""}</button>`;
+  }).join("");
+}
 function projLane(ws){
   const a = dkey(ws), b = dkey(addDays(ws, 6));
   const ps = projects().filter(p => p.from <= b && p.to >= a && !(p.inst && S.hidden.has(p.inst)));
-  if (!ps.length) return "";
-  return `<div class="plane">${ps.map(p => {
+  const rb = reqBars(ws);
+  if (!ps.length && !rb) return "";
+  return `<div class="plane">${rb}${ps.map(p => {
     const s = Math.max(0, Math.round((new Date(p.from + "T00:00") - ws) / DAY)), e = Math.min(6, Math.round((new Date(p.to + "T00:00") - ws) / DAY));
     return `<button class="pbar ${p.from < a ? "cl" : ""} ${p.to > b ? "cr" : ""}" style="grid-column:${s + 1}/${e + 2};--p:${p.color || PROJ_COLORS[0]}" data-proj="${esc(p.id)}" title="${esc(p.name)} · ${projSpan(p)}${p.inst ? " · " + esc(p.inst) : ""}${p.note ? "\n" + esc(p.note) : ""}">${p.from < a ? "‹ " : ""}${esc(p.name)}${p.inst ? ` <span class="pi">${esc(shortName(p.inst))}</span>` : ""}${p.to > b ? " ›" : ""}</button>`;
   }).join("")}</div>`;
