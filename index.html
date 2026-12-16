@@ -209,9 +209,15 @@ aside .todaynotes h3{font-size:16px}
 .pbar:hover{filter:brightness(.97)}
 .pbar .pi{font-weight:400;color:#4a5f63}
 .pbar.cl{margin-left:0;border-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
-.reqbar{margin:0 6px;min-width:0;text-align:left;display:block}
-.reqbar.cl{margin-left:0;border-left-width:0;border-top-left-radius:0;border-bottom-left-radius:0}
-.reqbar.cr{margin-right:0;border-right-width:0;border-top-right-radius:0;border-bottom-right-radius:0}
+/* multi-day request tags: lanes at the bottom of each day; the tag runs across the days it covers */
+.day{--dgap:17px}
+.rqlanes{margin-top:auto;display:flex;flex-direction:column;gap:3px;padding-top:4px}
+.rqsp{display:block;height:20px}
+.cnotes + .rqlanes{margin-top:0}
+.rqspan{display:block;box-sizing:border-box;height:20px;position:relative;z-index:2;width:calc(var(--n) * 100% + (var(--n) - 1) * var(--dgap))}
+.rqspan.cl{border-left-width:0;border-top-left-radius:0;border-bottom-left-radius:0;margin-left:-8px;width:calc(var(--n) * 100% + (var(--n) - 1) * var(--dgap) + 8px)}
+.rqspan.cr{border-right-width:0;border-top-right-radius:0;border-bottom-right-radius:0;width:calc(var(--n) * 100% + (var(--n) - 1) * var(--dgap) + 9px)}
+.rqspan.cl.cr{width:calc(var(--n) * 100% + (var(--n) - 1) * var(--dgap) + 17px)}
 .pbar.cr{margin-right:0;border-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .projform{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;align-items:center;margin-top:14px}
 .projform input,.projform select,.projform textarea{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;background:#fff;font:inherit}
@@ -260,7 +266,8 @@ aside .todaynotes h3{font-size:16px}
   .wrap{padding:14px 12px 32px}
   .search input{width:100%}
   .search{flex:1}
-  .day{min-height:84px;padding:4px;overflow:hidden}
+  .day{min-height:84px;padding:4px;overflow:hidden;--dgap:9px}
+  .day:has(.rqspan){overflow:visible}
   .tag,.cnt{display:none}
   .slot{width:5px;height:10px;border-width:1px}
   .slots{gap:1px}
@@ -1005,10 +1012,10 @@ function calendar(){
   const start = addDays(m, -((m.getDay() + 6) % 7));
   const last = new Date(m.getFullYear(), m.getMonth() + 1, 0);
   const weeks = Math.ceil(((last - start) / DAY + 1) / 7);
-  let cells = "";
+  let cells = "", W = { lanes: [] };
   for (let n = 0; n < weeks * 7; n++) {
     const d = addDays(start, n), k = dkey(d), carts = (S.byDay.get(k) || []).filter(c => inView(c) && !S.hidden.has(c.inst));
-    if (n % 7 === 0) cells += projLane(d);
+    if (n % 7 === 0) { cells += projLane(d); W = reqWeekLanes(d); }
     const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel", n % 7 === 6 && "eow"].filter(Boolean).join(" ");
     const lines = vInsts().filter(i => !S.hidden.has(i.name)).map(i => {
       const cs = carts.filter(c => c.inst === i.name);
@@ -1022,7 +1029,7 @@ function calendar(){
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
-    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${reqMarks(k)}${noteMark(k)}</button>`;
+    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${reqMarks(k)}${noteMark(k)}${reqLaneCells(W, n % 7)}</button>`;
   }
   const monthCarts = S.runs.filter(c => inView(c) && c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear()).length;
   return `
@@ -1520,19 +1527,29 @@ function reqSpan(q){
   if (ks.size < 2) return null;
   const l = [...ks].sort(); return { from: l[0], to: l[l.length - 1] };
 }
-function reqBars(ws){
-  const a = dkey(ws), b = dkey(addDays(ws, 6));
-  return openReqs().map(q => ({ q, sp: reqSpan(q) })).filter(({ sp }) => sp && sp.from <= b && sp.to >= a).map(({ q, sp }) => {
-    const s = Math.max(0, Math.round((new Date(sp.from + "T00:00") - ws) / DAY)), e = Math.min(6, Math.round((new Date(sp.to + "T00:00") - ws) / DAY)), st = reqSt(q), bad = reqFit(q);
-    return `<button class="reqmark reqbar ${st}${bad ? " clash" : ""} ${sp.from < a ? "cl" : ""} ${sp.to > b ? "cr" : ""}" style="grid-column:${s + 1}/${e + 2}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s) · ${st}${S.reqPlaced?.[q.i]?.alloc.length ? " (in slots: " + esc(placedText(S.reqPlaced[q.i])) + ")" : ""}">${sp.from < a ? "‹ " : ""}${bad ? "⚠" : st === "Scheduled" ? "✓" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}${sp.to > b ? " ›" : ""}</button>`;
-  }).join("");
+/* Multi-day requests: a tag inside the days, at the bottom of each day box, stretched across every day it covers.
+   Each week gets lanes: every day in the week reserves the same number of rows at its bottom, and a request's tag
+   is drawn from the first of its days in that week, wide enough to cover the rest. */
+function reqWeekLanes(ws){
+  const a = dkey(ws), b = dkey(addDays(ws, 6)), lanes = [];
+  const items = openReqs().map(q => ({ q, sp: reqSpan(q) })).filter(({ sp }) => sp && sp.from <= b && sp.to >= a)
+    .map(({ q, sp }) => ({ q, sp, s: Math.max(0, Math.round((new Date(sp.from + "T00:00") - ws) / DAY)), e: Math.min(6, Math.round((new Date(sp.to + "T00:00") - ws) / DAY)) }))
+    .sort((x, y) => x.s - y.s || y.e - x.e);
+  for (const it of items) { let l = lanes.find(l => l.every(o => o.e < it.s || o.s > it.e)); if (!l) lanes.push(l = []); l.push(it); }
+  return { lanes, a, b };
+}
+function reqLaneCells(W, dayIdx){
+  if (!W.lanes.length) return "";
+  return `<span class="rqlanes">${W.lanes.map(l => { const it = l.find(o => o.s === dayIdx);
+    if (!it) return `<span class="rqsp"></span>`;
+    const { q, sp } = it, st = reqSt(q), bad = reqFit(q), cl = sp.from < W.a, cr = sp.to > W.b;
+    return `<span class="reqmark rqspan ${st}${bad ? " clash" : ""}${cl ? " cl" : ""}${cr ? " cr" : ""}" style="--n:${it.e - it.s + 1}" data-req="${q.i}" title="Request from ${esc(q.name || "someone")}: ${q.count || "?"} cartridge(s) · ${st}${S.reqPlaced?.[q.i]?.alloc.length ? " (in slots: " + esc(placedText(S.reqPlaced[q.i])) + ")" : ""}">${cl ? "‹ " : ""}${bad ? "⚠" : st === "Scheduled" ? "✓" : "⧗"} ${q.count || "?"} req · ${esc((q.name || "").split(/\s+/)[0] || "request")}${cr ? " ›" : ""}</span>`; }).join("")}</span>`;
 }
 function projLane(ws){
   const a = dkey(ws), b = dkey(addDays(ws, 6));
   const ps = projects().filter(p => p.from <= b && p.to >= a && !(p.inst && S.hidden.has(p.inst)));
-  const rb = reqBars(ws);
-  if (!ps.length && !rb) return "";
-  return `<div class="plane">${rb}${ps.map(p => {
+  if (!ps.length) return "";
+  return `<div class="plane">${ps.map(p => {
     const s = Math.max(0, Math.round((new Date(p.from + "T00:00") - ws) / DAY)), e = Math.min(6, Math.round((new Date(p.to + "T00:00") - ws) / DAY));
     return `<button class="pbar ${p.from < a ? "cl" : ""} ${p.to > b ? "cr" : ""}" style="grid-column:${s + 1}/${e + 2};--p:${p.color || PROJ_COLORS[0]}" data-proj="${esc(p.id)}" title="${esc(p.name)} · ${projSpan(p)}${p.inst ? " · " + esc(p.inst) : ""}${p.note ? "\n" + esc(p.note) : ""}">${p.from < a ? "‹ " : ""}${esc(p.name)}${p.inst ? ` <span class="pi">${esc(shortName(p.inst))}</span>` : ""}${p.to > b ? " ›" : ""}</button>`;
   }).join("")}</div>`;
