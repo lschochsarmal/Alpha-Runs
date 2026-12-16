@@ -555,9 +555,17 @@ function planRows(){
     const a = actual.get(k); const id = r.get("sampleId").trim(); if (id) a.ids.push({ chain: idChain(id), used: false });
     a.count[r.inst] = (a.count[r.inst] || 0) + 1;
   }
-  const used = {};
+  const used = {}, fillKeys = new Set(fillList().map(f => f.key));
   const rows = P.rows.map(p => ({ ...p, d: excelDate(p.date), inst: canon(p.machine) }))
-    .filter(p => p.d && p.inst && p.d >= today && !/cancel|complete|fail/i.test(p.status || ""))
+    .filter(p => {
+      if (!p.d || !p.inst || /cancel/i.test(p.status || "")) return false;
+      /* Runs that really happened stay on the calendar even if they're never in the tracking sheet (e.g. the Assay
+         team's runs, which aren't for SI): marked done in the plan (Complete/Running/Failed/Ran), given details on the
+         dashboard, or on a lot that isn't ours (Assay…). Past rows that were only ever "Planned" drop off as before. */
+      p.done = /complete|done|ran\b|running|fail/i.test(p.status || "");
+      p.kept = p.done || fillKeys.has(`p|${dkey(p.d)}|${p.inst}|${p.slot ?? ""}|${looseText(p.target)}`) || EXT_LOT.test(String(p.lot || "").trim());
+      return p.d >= today ? !p.done || p.kept : p.kept;
+    })
     .sort((a, b) => a.d - b.d || (+a.slot || 9) - (+b.slot || 9));
   for (const p of rows) {
     const k = dkey(p.d), a = actual.get(k) || { ids: [], count: {} };
@@ -578,7 +586,7 @@ function planRows(){
       ["Priority", info.priority], ["Species", info.species], ["Description", info.description], ["Sample type", info.type], ["Cleanup", info.cleanup],
       ["Run purpose", info.purpose], ["Cartridge lot", p.lot], ["Operator", p.operator], ["Notes", p.notes]]
       .filter(([, v]) => v !== "" && v != null).map(([h, v]) => [h, String(v)]);
-    out.push({ r: 1e7 + out.length, date: p.d, inst: p.inst, start: null, planned: true, priority: info.priority, slot: p.slot, target: p.target,
+    out.push({ r: 1e7 + out.length, date: p.d, inst: p.inst, start: null, planned: true, actual: p.d < today || p.done, priority: info.priority, slot: p.slot, target: p.target,
       get: key => vals[key] || "", all });
   }
   return out;
@@ -632,7 +640,7 @@ function buildRuns(){
   const fills = Object.fromEntries(fillList().map(f => [f.key, f]));
   S.runs = [...S.rows, ...planRows()].map(r => {
     const key = runKey(r), f = fills[key];
-    const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: f ? fillRow(r, f) : r, planned: !!r.planned, key };
+    const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: f ? fillRow(r, f) : r, planned: !!r.planned && !r.actual, fromPlan: !!r.planned, key };
     if (f) { c.filled = f; if (r.start == null && f.start != null) { c.start = f.start; c.fillStart = true; } if (f.end != null) c.endM = f.end; }
     // no Start Time in the sheet: use the moment Volume Loaded was entered, if the dashboard saw it on the run's day
     const cap = c.start == null && !r.planned ? S.starts?.[rowKey(r)] : null;
