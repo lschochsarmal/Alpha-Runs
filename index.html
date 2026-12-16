@@ -1537,7 +1537,7 @@ const projSpan = p => p.from === p.to ? fmtDate(new Date(p.from + "T00:00"))
 function reqSpan(q){
   if (curView() !== "alpha") return null;
   const ks = new Set([q.date, ...S.runs.filter(c => c.reqI === q.i).map(c => dkey(c.date))].filter(Boolean));
-  if (ks.size < 2) return null;
+  if (!ks.size) return null;   // every request tag (one day or several) sits in the lanes at the bottom of the days, so they line up
   const l = [...ks].sort(); return { from: l[0], to: l[l.length - 1] };
 }
 /* Multi-day requests: a tag inside the days, at the bottom of each day box, stretched across every day it covers.
