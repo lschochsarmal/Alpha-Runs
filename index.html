@@ -709,11 +709,11 @@ function placeRequests(){
   // runs already in the sheets that belong to an accepted request (its sample IDs, or the requester's own runs that day) get the request marker too
   for (const c of S.runs) delete c.reqI;
   for (const q of all.filter(q => q.st === "Scheduled" || q.st === "Approved")) {
-    const ids = new Set(q.samples.map(looseText));
     for (const c of S.runs) {
-      if (c.reqI != null) continue;
-      const sid = looseText(c.row.get("sampleId"));
-      if ((sid && ids.has(sid)) || (q.opRuns?.length && q.days.has(dkey(c.date)) && (nameMatches(q.name, c.row.get("operator")) || nameMatches(q.name, c.row.get("notes"))))) c.reqI = q.i;
+      if (c.reqI != null || c.req) continue;
+      const r = c.row.raw || c.row;
+      const key = c.fromPlan ? `p|${dkey(c.date)}|${canon(r.inst)}|${r.slot ?? ""}|${looseText(r.target)}` : "t|" + r.r;
+      if (q.claimed?.has(key)) c.reqI = q.i;
     }
   }
   const qs = all.filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
@@ -1217,35 +1217,48 @@ async function unapproveRequest(q){ await changeNotes(n => { n[REQOK] = (n[REQOK
 function requests(){
   const R = S.reqData?.rows || []; if (!R.length) return [];
   const known = new Set([...S.rows.map(r => looseText(r.get("sampleId"))), ...(S.planData?.rows || []).map(p => looseText(p.target))].filter(Boolean));
-  const today = midnight(new Date());
-  return R.map((q, i) => {
+  const qs = R.map((q, i) => {
     const d = q.date ? new Date(q.date + "T00:00") : null;
     // the request sheet's own Status: Declined always stays declined
     let sheetSt = /sched|done|complete|ran/i.test(q.status) ? "Scheduled" : /declin|reject|cancel/i.test(q.status) ? "Declined" : /approv|ok|yes|accept/i.test(q.status) ? "Approved" : "Pending";
     const ok = reqOk(q);                            // approved (and maybe split) by an admin on the dashboard
     if (sheetSt === "Pending" && ok) sheetSt = "Approved";
-    // runs on the requested day by this person (operator initials or name) count toward it, but only once the request is approved
-    /* Runs in the tracking or plan sheet that belong to this request (once it's approved): on the requested day or
-       any day the admin approved it for, run by the requester (Operator initials or name) or naming them in Notes;
-       or, on any day, one of the request's sample IDs. A plan row already in the tracking sheet counts once. */
-    // the requested day, the days an admin approved, and the next two weeks after the requested day (or up to their latest acceptable date)
+    /* Runs in the tracking or plan sheet that could belong to this request (once it's approved): run by the requester
+       (Operator initials or name) or naming them in Notes, on the requested day, a day an admin approved, or up to two
+       weeks after (or their latest acceptable date); or one of the request's sample IDs on any day. */
     const days = new Set([q.date, ...(ok?.alloc || []).map(a => a.date)].filter(Boolean));
     if (q.date) { const end = q.latest && q.latest > q.date ? q.latest : dkey(addDays(new Date(q.date + "T00:00"), 14)); for (let k = 1; k <= 31; k++) { const x = dkey(addDays(new Date(q.date + "T00:00"), k)); if (x > end) break; days.add(x); } }
+    const okDays = new Set((ok?.alloc || []).map(a => a.date));
     const qIds = q.samples.map(idChain).filter(c => c.length);
     const idHit = sid => { const c = idChain(sid); return c.length && qIds.some(x => x.includes(c[0]) || c.includes(x[0])); };
-    const ours = (date, op, notes, sid) => idHit(sid) || (days.has(date) && q.name && (nameMatches(q.name, op) || nameMatches(q.name, notes)));
-    let mine = [];
+    const cand = [];
     if (sheetSt === "Approved" || sheetSt === "Scheduled") {
-      const tr = S.rows.filter(r => ours(dkey(r.date), r.get("operator"), r.get("notes"), r.get("sampleId"))).map(r => ({ src: "tracking", op: r.get("operator"), inst: r.inst, date: dkey(r.date), sid: r.get("sampleId") }));
-      const pl = (S.planData?.rows || []).filter(x => !/cancel/i.test(x.status) && ours(x.date, x.operator, x.notes, x.target))
-        .filter(x => !tr.some(t => t.date === x.date && t.sid && x.target && (idChain(t.sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(t.sid)[0]))))
-        .map(x => ({ src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target }));
-      mine = [...tr, ...pl];
+      const rank = (date, byId) => byId ? -1 : date === q.date ? 0 : okDays.has(date) ? 1 : 2;
+      const tr = [];
+      for (const r of S.rows) { const date = dkey(r.date), byId = idHit(r.get("sampleId"));
+        if (byId || (days.has(date) && q.name && (nameMatches(q.name, r.get("operator")) || nameMatches(q.name, r.get("notes")))))
+          tr.push({ key: "t|" + r.r, src: "tracking", op: r.get("operator"), inst: r.inst, date, sid: r.get("sampleId"), rank: rank(date, byId) }); }
+      for (const x of S.planData?.rows || []) { if (/cancel/i.test(x.status)) continue; const byId = idHit(x.target);
+        if (!(byId || (days.has(x.date) && q.name && (nameMatches(q.name, x.operator) || nameMatches(q.name, x.notes))))) continue;
+        if (tr.some(t => t.date === x.date && t.sid && x.target && (idChain(t.sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(t.sid)[0])))) continue;   // already in the tracking sheet
+        cand.push({ key: `p|${x.date}|${canon(x.machine)}|${x.slot ?? ""}|${looseText(x.target)}`, src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target, rank: rank(x.date, byId) }); }
+      cand.push(...tr);
+      cand.sort((a, b) => a.rank - b.rank || Math.abs(new Date(a.date) - d) - Math.abs(new Date(b.date) - d) || a.date.localeCompare(b.date));
     }
-    const byOp = Math.min(mine.length, q.count || 1);
-    const auto = sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (mine.length && byOp >= (q.count || 1)));
-    const st = auto ? "Scheduled" : sheetSt;
-    return { ...q, i, d, st, auto, byOp, opRuns: mine, days, ok, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
+    return { ...q, i, d, sheetSt, days, ok, cand, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
+  });
+  // each run counts toward one request only, up to the number of cartridges it asked for: earliest requests choose first,
+  // taking runs on their own day before other days (so two requests from the same person don't share runs)
+  const claimed = new Set();
+  for (const q of qs.slice().sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0))) {
+    q.opRuns = [];
+    for (const c of q.cand) { if (q.opRuns.length >= (q.count || 1)) break; if (claimed.has(c.key)) continue; claimed.add(c.key); q.opRuns.push(c); }
+    q.claimed = new Set(q.opRuns.map(c => c.key));
+  }
+  return qs.map(q => {
+    const byOp = q.opRuns.length;
+    const auto = q.sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (byOp && byOp >= (q.count || 1)));
+    return { ...q, st: auto ? "Scheduled" : q.sheetSt, auto, byOp };
   });
 }
 const openReqs = () => { const today = midnight(new Date());
