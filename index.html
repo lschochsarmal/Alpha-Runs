@@ -1218,7 +1218,9 @@ function requests(){
     /* Runs in the tracking or plan sheet that belong to this request (once it's approved): on the requested day or
        any day the admin approved it for, run by the requester (Operator initials or name) or naming them in Notes;
        or, on any day, one of the request's sample IDs. A plan row already in the tracking sheet counts once. */
+    // the requested day, the days an admin approved, and the next two weeks after the requested day (or up to their latest acceptable date)
     const days = new Set([q.date, ...(ok?.alloc || []).map(a => a.date)].filter(Boolean));
+    if (q.date) { const end = q.latest && q.latest > q.date ? q.latest : dkey(addDays(new Date(q.date + "T00:00"), 14)); for (let k = 1; k <= 31; k++) { const x = dkey(addDays(new Date(q.date + "T00:00"), k)); if (x > end) break; days.add(x); } }
     const qIds = q.samples.map(idChain).filter(c => c.length);
     const idHit = sid => { const c = idChain(sid); return c.length && qIds.some(x => x.includes(c[0]) || c.includes(x[0])); };
     const ours = (date, op, notes, sid) => idHit(sid) || (days.has(date) && q.name && (nameMatches(q.name, op) || nameMatches(q.name, notes)));
