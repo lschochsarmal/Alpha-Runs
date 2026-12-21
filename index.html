@@ -231,6 +231,8 @@ aside .todaynotes h3{font-size:16px}
 .projform{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;align-items:center;margin-top:14px}
 .projform input,.projform select,.projform textarea{border:1px solid var(--rule);border-radius:5px;padding:7px 9px;background:#fff;font:inherit}
 .projform textarea{min-height:64px;resize:vertical}
+.lotid{display:grid;grid-template-columns:1fr 1fr;gap:8px} .lotid > span{display:flex;align-items:center;gap:6px;min-width:0}
+.lotid .lh{font-size:11px;color:var(--ink-3);width:22px;flex:none} .lotid input{min-width:0;flex:1}
 .projform .fromsheet{color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
 #run .dlg#fill-form{max-height:88vh;overflow:auto}
 .paste{margin:10px 0 4px;font-size:13px}.paste summary{cursor:pointer;color:var(--teal);font-weight:600}
@@ -1005,7 +1007,7 @@ function bays(){
 // Builds card: each build, when it came in, and how many runs used it (tracking sheet) or plan to (plan sheet)
 /* A run uses a build when its Sample Tube Lot, 0.2 mL Cartridge Lot or Deep Well Plate Lot holds the build's ID (SV-002)
    or its lot number (1457660), or both ("SV-002 / 1457660"). */
-const BUILD_COLS = ["sampletubelot", "02mlcartridgelot", "deepwellplatelot", "cartridgelot"];   // as looseText() writes them
+const BUILD_COLS = ["sampletubelot", "02mlcartridgelot", "deepwellplatelot", "cartridgelot", "sampletubeid", "02mlcartridgeid", "deepwellplateid"];   // as looseText() writes them
 const buildMatch = (b, v) => { const x = looseText(v); if (!x) return false; const id = looseText(b.id), lot = looseText(b.lot);
   if (b.lotDate && /\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}/.test(String(v))) { const d = excelDate(String(v)); if (d && dkey(d) === b.lotDate) return true; }
   return x === id || (lot && x === lot) || (id.length > 3 && x.includes(id)) || (lot.length > 4 && x.includes(lot)); };
@@ -1128,6 +1130,14 @@ function openRun(id){
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
   if (!dlg.open) dlg.showModal();
 }
+// lot columns that also get an ID box in the fill-in form
+const LOT_ID_LOTS = ["sampletubelot", "02mlcartridgelot", "deepwellplatelot"], LOT_ID_FOR = new Set();
+function lotIdCol(h, hs){
+  if (!LOT_ID_LOTS.includes(looseText(h))) return null;
+  const base = h.replace(/\s*lot$/i, "").trim(), name = base + " ID";
+  const have = hs.find(x => looseText(x) === looseText(name)); if (have) LOT_ID_FOR.add(have);
+  return have || name;
+}
 function openFill(c){
   const dlg = $("#run"), r = c.row.raw || c.row, f = c.filled || {}, hs = sheetHeaders(r), ix = colIndex(hs);
   const skip = new Set([ix.date, ix.instrument].filter(n => n >= 0).map(n => hs[n]));
@@ -1139,11 +1149,22 @@ function openFill(c){
     if (/description|notes/i.test(h)) return `<textarea id="${id}" data-col="${esc(h)}" maxlength="500">${esc(v)}</textarea>`;
     return `<input id="${id}" data-col="${esc(h)}" maxlength="200" value="${esc(v)}"${/qc/i.test(h) ? ` list="qclist"` : ""}>`;
   };
+  const sheetVal = h => r.all.find(([x, v]) => x === h && String(v).trim())?.[1] ?? (h === startH && r.start != null ? fmtTime(r.start) : null);
   const rows = hs.filter(h => !skip.has(h)).map(h => {
-    const sv = r.all.find(([x, v]) => x === h && String(v).trim())?.[1] ?? (h === startH && r.start != null ? fmtTime(r.start) : null);
+    const sv = sheetVal(h);
+    // Sample Tube / 0.2 mL Cartridge / Deep Well Plate: a Lot and an ID side by side (the ID box is "<name> ID", unless the sheet has that column)
+    const idH = lotIdCol(h, hs);
+    if (idH) {
+      const lotPart = sv != null ? `<span class="fromsheet">${esc(sv)} <span class="hint">(in the sheet)</span></span>` : `<input id="fc-${looseText(h)}" data-col="${esc(h)}" maxlength="200" value="${esc(cur(h))}" placeholder="Lot">`;
+      const idv = sheetVal(idH);
+      const idPart = idv != null ? `<span class="fromsheet">ID ${esc(idv)} <span class="hint">(in the sheet)</span></span>` : `<input id="fc-${looseText(idH)}" data-col="${esc(idH)}" maxlength="120" value="${esc(cur(idH))}" placeholder="ID" aria-label="${esc(idH)}">`;
+      return `<label for="fc-${looseText(h)}">${esc(h.replace(/\s*lot$/i, ""))}</label><span class="lotid"><span><span class="lh">Lot</span>${lotPart}</span><span><span class="lh">ID</span>${idPart}</span></span>`;
+    }
+    if (LOT_ID_FOR.has(h)) return "";        // an ID column of the sheet already shown next to its lot
     return sv != null ? `<span>${esc(h)}</span><span class="fromsheet">${esc(sv)} <span class="hint">(in the sheet)</span></span>`
       : `<label for="fc-${looseText(h)}">${esc(h)}</label>${inputFor(h)}`;
-  });
+  }).filter(Boolean);
+  LOT_ID_FOR.clear();
   const hasOrgCol = ix.species >= 0;
   if (!hasOrgCol) rows.splice(Math.max(0, hs.filter(h => !skip.has(h)).findIndex(h => /description/i.test(h)) + 1), 0,
     `<label for="fc-org">Organism</label><input id="fc-org" data-col="Organism" list="orglist" maxlength="80" value="${esc(f.species || "")}">`);
@@ -1164,7 +1185,7 @@ function openFill(c){
   const back = () => { buildRuns(); render(); const n = S.runs.find(x => x.key === key); n ? openRun(n.id) : dlg.close(); };
   $("#fill-back").onclick = () => openRun(c.id);
   $("#fill-parse").onclick = () => {
-    const got = parsePasted($("#fill-paste").value, [...hs, ...(startH ? [] : ["Start time"])]); let n = 0, kept = 0;
+    const got = parsePasted($("#fill-paste").value, [...hs, ...inputs().map(el => el.dataset.col).filter(h => !hs.includes(h)), ...(startH ? [] : ["Start time"])]); let n = 0, kept = 0;
     for (const el of inputs()) {
       let v = got[el.dataset.col]; if (v == null) continue;
       if (el.type === "time") { const m = excelMinutes(v); if (m == null) continue; v = hhmm(m); }
