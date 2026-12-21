@@ -158,6 +158,10 @@ aside .todaynotes h3{font-size:16px}
 .sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
+.bay.builds{grid-template-columns:1fr} .buildlist{display:flex;flex-direction:column;gap:5px}
+.buildchip{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;text-align:left;border:1px solid #DCD5EE;background:#F6F3FC;border-radius:6px;padding:5px 9px;font-size:12px;color:var(--ink-2)}
+.buildchip:hover{border-color:#B9ACDD} .buildchip.due{border-style:dashed;background:#fff}
+.buildchip b{color:var(--ink);font-size:13px} .buildchip .bd{width:100%;color:var(--ink-3)}
 .bay .lots{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 6px;font-size:12px}
 .bay .lots span{background:var(--paper);border:1px solid var(--rule-2);border-radius:10px;padding:2px 8px;color:var(--ink-2)}
 .bay .lots span.due{border-style:dashed;background:#fff}
@@ -963,7 +967,7 @@ function render(){
 
 function bays(){
   const now = new Date(), today = midnight(now), todays = S.byDay.get(dkey(today)) || [];
-  return vInsts().filter(i => !i.retired || i.retired > addDays(today, -30)).map(i => {
+  return vInsts().filter(i => !i.retired || i.retired > today).map(i => {   // retired/shipped instruments get no card (their runs stay on the calendar)
     const off = !activeOn(i, today);
     const mine = todays.filter(c => c.inst === i.name);
     const live = mine.find(c => status(c, now) === "Running");
@@ -992,7 +996,22 @@ function bays(){
       <h2>${esc(i.name)}${i.batch ? `<span class="kind">1 run/day · ${i.cap} at once</span>` : ""}</h2>
       <div class="cells" aria-label="Today: ${mine.length} of ${i.cap} cartridges">${cells}</div>
       <div class="state">${st}</div></div>`;
-  }).join("") + (curView() === "alpha" ? stockCard() : "") || `<div class="empty">No instruments yet.</div>`;
+  }).join("") + (curView() === "alpha" ? stockCard() + buildsCard() : "") || `<div class="empty">No instruments yet.</div>`;
+}
+// Builds card: each build, when it came in, and how many runs used it (tracking sheet) or plan to (plan sheet)
+function buildsCard(){
+  const B = S.planData?.builds; if (!B?.length) return "";
+  const today = dkey(new Date()), lotCols = ["0.2 mL Cartridge Lot", "Deep Well Plate Lot", "Cartridge Lot"].map(looseText);
+  const usedBy = id => { const k = looseText(id);
+    const ran = S.runs.filter(c => !c.req && (c.row.raw || c.row).all.some(([h, v]) => lotCols.some(l => looseText(h).startsWith(l)) && looseText(v) === k)).length;
+    const planned = (S.planData.rows || []).filter(x => looseText(x.lot) === k && /plan|sched/i.test(x.status) && x.date >= today).length;
+    return { ran, planned }; };
+  const chips = B.map(b => { const u = usedBy(b.id), due = b.received && b.received > today;
+    const left = b.qty != null ? b.qty - u.ran - u.planned : null;
+    return `<button class="buildchip${due ? " due" : ""}" data-build="${esc(b.id)}" title="${esc(b.type)}${b.notes ? " · " + esc(b.notes) : ""}\nClick to find the runs that used it">
+      <b>${esc(b.id)}</b> <span class="bt">${esc(b.type.replace(/ Reagent Cartridge$/i, ""))}</span>
+      <span class="bd">${b.received ? (due ? "arriving " : "received ") + fmtDate(new Date(b.received + "T00:00")) : "no date"}${u.ran ? ` · ${u.ran} run${u.ran > 1 ? "s" : ""}` : ""}${u.planned ? ` · ${u.planned} planned` : ""}${left != null ? ` · ${left} left` : ""}</span></button>`; }).join("");
+  return `<div class="bay builds" style="--c:#8E7CC3"><h2>Builds</h2><div class="buildlist">${chips}</div></div>`;
 }
 // Cartridge Lot values that mean "not from our cartridge stock" (another team's cartridges)
 const EXT_LOT = /assay|team|external|other|customer|borrow|loan|^n\/?a$|not ours/i;
@@ -1535,6 +1554,7 @@ function wire(isAdmin){
   const ab = $("#addbook"); if (ab) ab.onclick = () => openBooking(null, S.selected);
   document.querySelectorAll(".bays [data-book]").forEach(el => el.onclick = () => openBooking(el.dataset.book));
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
+  document.querySelectorAll(".bays [data-build]").forEach(el => el.onclick = () => { S.query = el.dataset.build; S.selected = null; render(); });
   document.querySelectorAll(".bays [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll(".reqbanner [data-req]").forEach(el => el.onclick = () => openRequest(+el.dataset.req));
   document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -2120,6 +2140,7 @@ function parsePlan(wb, file){
     break;
   }
   if (Object.keys(st).length) out.stock = st;
+  out.builds = parseBuilds(wb);
   // sample details from the samples list (Sample ID | Priority | Species | Description | …)
   for (const n of wb.SheetNames) {
     if (n === name) continue;
@@ -2131,6 +2152,33 @@ function parsePlan(wb, file){
         type: g(v[k], "sampletype"), cleanup: g(v[k], "cleanuptype"), purpose: g(v[k], "runpurpose") };
     }
     break;
+  }
+  return out;
+}
+/* Reagent builds (e.g. SV-002 Small Volume Reagent Cartridge, BC-002 Buffer Reagent Cartridge): a table anywhere in the
+   plan workbook whose header has a "Build" column and a "Received" (or date) column; optional Type, Qty, Notes.
+   Runs use them through the tracking sheet's "0.2 mL Cartridge Lot" (SV builds) and "Deep Well Plate Lot" (BC builds). */
+const BUILD_TYPES = [[/^sv/i, "Small Volume Reagent Cartridge"], [/^bc/i, "Buffer Reagent Cartridge"]];
+function parseBuilds(wb){
+  const out = [];
+  for (const n of wb.SheetNames) {
+    const v = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
+    for (let r = 0; r < Math.min(v.length, 200); r++) {
+      const row = v[r] || [], cb = row.findIndex(x => /^build(id|no|number|name|#)?$/.test(norm(x)) || norm(x) === "buildlot");
+      if (cb < 0) continue;
+      const near = row.map(norm), order = [...Array(8).keys()].map(k => cb + 1 + k).concat([cb - 1, cb - 2]);   // its own columns are to the right
+      const at = (...ks) => { for (const i of order) if (i >= 0 && i < row.length && ks.some(k => near[i].includes(k))) return i; return -1; };
+      const cd = at("received", "datereceived", "arrived", "date"); if (cd < 0) continue;
+      const ct = at("type", "reagent", "description", "cartridge"), cq = at("qty", "quantity", "units", "count"), cn = at("notes", "comment");
+      for (let k = r + 1; k < v.length; k++) {
+        const id = String(v[k]?.[cb] ?? "").trim(); if (!id) { if (!String(v[k]?.[cd] ?? "").trim()) break; continue; }
+        if (id.length > 30) break;
+        const d = excelDate(v[k][cd]);
+        out.push({ id, type: String(ct >= 0 ? v[k][ct] : "").trim() || (BUILD_TYPES.find(([re]) => re.test(id)) || [, ""])[1],
+          received: d ? dkey(d) : "", qty: cq >= 0 && v[k][cq] !== "" && !isNaN(+v[k][cq]) ? +v[k][cq] : null, notes: String(cn >= 0 ? v[k][cn] : "").trim() });
+      }
+      return out;
+    }
   }
   return out;
 }
