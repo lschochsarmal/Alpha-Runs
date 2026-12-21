@@ -1280,9 +1280,12 @@ function requests(){
           tr.push({ key: "t|" + r.r, src: "tracking", op: r.get("operator"), inst: r.inst, date, sid: r.get("sampleId"), rank: rank(date, byId) }); }
       for (const x of S.planData?.rows || []) { if (/cancel/i.test(x.status)) continue; const byId = idHit(x.target);
         if (!(byId || (days.has(x.date) && q.name && (nameMatches(q.name, x.operator) || nameMatches(q.name, x.notes))))) continue;
-        if (tr.some(t => t.date === x.date && t.sid && x.target && (idChain(t.sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(t.sid)[0])))) continue;   // already in the tracking sheet
+        // the same sample in the tracking sheet that day is the run the calendar shows: count that one (even if its Operator is blank or different)
+        const same = sid => sid && x.target && (idChain(sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(sid)[0]));
+        const twin = S.rows.find(r => dkey(r.date) === x.date && same(r.get("sampleId")));
+        if (twin) { if (!tr.some(t => t.key === "t|" + twin.r) && !cand.some(c => c.key === "t|" + twin.r)) cand.push({ key: "t|" + twin.r, src: "plan", op: x.operator, inst: twin.inst, date: x.date, sid: twin.get("sampleId"), rank: rank(x.date, byId) }); continue; }
         cand.push({ key: `p|${x.date}|${canon(x.machine)}|${x.slot ?? ""}|${looseText(x.target)}`, src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target, rank: rank(x.date, byId) }); }
-      cand.push(...tr);
+      cand.push(...tr.filter(t => !cand.some(c => c.key === t.key)));
       cand.sort((a, b) => a.rank - b.rank || Math.abs(new Date(a.date) - d) - Math.abs(new Date(b.date) - d) || a.date.localeCompare(b.date));
     }
     return { ...q, i, d, sheetSt, days, ok, cand, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
