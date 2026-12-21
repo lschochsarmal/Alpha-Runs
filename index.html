@@ -143,6 +143,8 @@ aside .todaynotes h3{font-size:16px}
 .mini.req{display:grid;grid-template-columns:78px 74px 26px 1fr}
 .mini.req .sugg{grid-column:1/-1;font-size:12px;color:var(--ink-2);line-height:1.35}
 .suggestbox{background:#FBE9E6;color:#7A2414;border-radius:6px;padding:10px 12px;margin:10px 0;font-size:13px}
+.reqruns{margin:10px 0;font-size:13px} .reqruns summary{cursor:pointer;color:var(--teal);font-weight:600}
+.reqruns table{margin-top:6px} .reqruns td{padding:5px 4px;vertical-align:middle} .reqruns td.ok{color:#1E5A33;font-weight:600} .reqruns .btn{padding:3px 9px;font-size:12px}
 .suggestbox ul{margin:6px 0 0;padding-left:18px} .suggestbox .linkish{color:#7A2414}
 .mini.req{cursor:pointer;grid-template-columns:78px 74px 26px 1fr} .mini.req:hover{background:var(--paper)}
 .mini .warn{color:var(--danger);font-weight:600}
@@ -714,9 +716,7 @@ function placeRequests(){
   for (const q of all.filter(q => q.st === "Scheduled" || q.st === "Approved")) {
     for (const c of S.runs) {
       if (c.reqI != null || c.req) continue;
-      const r = c.row.raw || c.row;
-      const key = c.fromPlan ? `p|${dkey(c.date)}|${canon(r.inst)}|${r.slot ?? ""}|${looseText(r.target)}` : "t|" + r.r;
-      if (q.claimed?.has(key)) c.reqI = q.i;
+      if (q.claimed?.has(runClaimKey(c))) c.reqI = q.i;
     }
   }
   const qs = all.filter(q => q.st === "Approved" && q.d && q.d >= midnight(new Date())).sort((a, b) => a.d - b.d || (a.submitted || 0) - (b.submitted || 0));
@@ -1248,6 +1248,18 @@ function personMatches(name, operator){
    Tuesday; 4 Tuesday + 4 Wednesday is OK"). Kept with the notes under "reqok:all", by the form's response ID.
    The sheet's Status still wins if it says Declined. */
 const REQOK = "reqok:all";
+/* Runs an admin says do (or don't) belong to a request, whatever their Operator says: "reqlink:all" in the notes,
+   [{ rid, key, no? }]. Tracking-sheet runs are stored by their sample/FCC/position (rowKey), plan rows by date+slot. */
+const REQLINK = "reqlink:all";
+const runClaimKey = c => { const r = c.row.raw || c.row; return c.fromPlan ? `p|${dkey(c.date)}|${canon(r.inst)}|${r.slot ?? ""}|${looseText(r.target)}` : "t|" + r.r; };
+const runLinkKey = c => c.fromPlan ? runClaimKey(c) : "k|" + rowKey(c.row.raw || c.row);
+const linkToClaim = k => { if (!k.startsWith("k|")) return k; const r = S.rows.find(x => rowKey(x) === k.slice(2)); return r ? "t|" + r.r : null; };
+const reqLinks = q => (S.notes?.[REQLINK] || []).filter(l => l.rid === reqKey(q));
+async function setRunLink(q, c, mode){        // mode: "yes" (count it), "no" (don't count it), null (back to automatic)
+  const key = runLinkKey(c);
+  await changeNotes(n => { n[REQLINK] = (n[REQLINK] || []).filter(l => !(l.key === key && (l.rid === reqKey(q) || mode === "yes")));
+    if (mode) n[REQLINK].push({ rid: reqKey(q), key, ...(mode === "no" ? { no: true } : {}), at: Date.now() }); });
+}
 const reqKey = q => String(q.id || "") + "|" + (q.submitted || "") + "|" + looseText(q.name);
 const reqOk = q => (S.notes?.[REQOK] || []).find(o => o.rid === reqKey(q));
 async function approveRequest(q, alloc){
@@ -1294,16 +1306,26 @@ function requests(){
         if (twin) { if (!tr.some(t => t.key === "t|" + twin.r) && !cand.some(c => c.key === "t|" + twin.r)) cand.push({ key: "t|" + twin.r, src: "plan", op: x.operator, inst: twin.inst, date: x.date, sid: twin.get("sampleId"), rank: rank(x.date, byId) }); continue; }
         cand.push({ key: `p|${x.date}|${canon(x.machine)}|${x.slot ?? ""}|${looseText(x.target)}`, src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target, rank: rank(x.date, byId) }); }
       cand.push(...tr.filter(t => !cand.some(c => c.key === t.key)));
+      const no = new Set(reqLinks(q).filter(l => l.no).map(l => linkToClaim(l.key)).filter(Boolean));
+      for (let k = cand.length - 1; k >= 0; k--) if (no.has(cand[k].key)) cand.splice(k, 1);
       cand.sort((a, b) => a.rank - b.rank || Math.abs(new Date(a.date) - d) - Math.abs(new Date(b.date) - d) || a.date.localeCompare(b.date));
     }
-    return { ...q, i, d, sheetSt, days, ok, cand, okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
+    // runs an admin linked to this request count first, whatever their Operator says
+    const yes = sheetSt === "Declined" ? [] : reqLinks(q).filter(l => !l.no).map(l => linkToClaim(l.key)).filter(Boolean);
+    for (const key of yes.reverse()) {
+      const at = cand.findIndex(c => c.key === key); if (at >= 0) cand.splice(at, 1);
+      const run = (S.runs || []).find(c => !c.req && runClaimKey(c) === key);
+      if (run) cand.unshift({ key, src: run.fromPlan ? "plan" : "tracking", op: run.row.get("operator"), inst: run.inst, date: dkey(run.date), sid: run.row.get("sampleId"), rank: -2, manual: true });
+    }
+    return { ...q, i, d, sheetSt, days, ok, cand, manualKeys: new Set(yes), okHere: !!ok && !/approv|ok|yes|accept/i.test(q.status) };
   });
   // each run counts toward one request only, up to the number of cartridges it asked for: earliest requests choose first,
   // taking runs on their own day before other days (so two requests from the same person don't share runs)
   const claimed = new Map();
+  for (const q of qs) for (const k of q.manualKeys) if (!claimed.has(k)) claimed.set(k, q);    // admin links first
   for (const q of qs.slice().sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0))) {
     q.opRuns = [];
-    for (const c of q.cand) { if (q.opRuns.length >= (q.count || 1)) break; if (claimed.has(c.key)) continue; claimed.set(c.key, q); q.opRuns.push(c); }
+    for (const c of q.cand) { if (q.opRuns.length >= (q.count || 1)) break; if (claimed.has(c.key) && claimed.get(c.key) !== q) continue; claimed.set(c.key, q); q.opRuns.push(c); }
     q.claimed = new Set(q.opRuns.map(c => c.key));
   }
   // runs that would have matched but already count toward an earlier request (shown in the request window)
@@ -1387,6 +1409,24 @@ function reqMarks(k){
 }
 // an approved request that's been put into slots shows as Scheduled
 const reqSt = q => q.st === "Approved" && S.reqPlaced?.[q.i]?.alloc.length ? "Scheduled" : q.st;
+// the runs on a request's days (requested day, approved days, days it has runs on), so an admin can say which belong to it
+function reqRunsList(q){
+  if (q.st === "Declined" || !q.date) return "";
+  const days = new Set([q.date, ...(q.ok?.alloc || []).map(a => a.date), ...(q.opRuns || []).map(r => r.date)]);
+  const runs = S.runs.filter(c => !c.req && viewOf(c.inst) === "alpha" && days.has(dkey(c.date))).sort((a, b) => a.date - b.date || (a.start ?? 0) - (b.start ?? 0));
+  if (!runs.length) return "";
+  const links = reqLinks(q), linked = k => links.find(l => l.key === k);
+  const others = requests();
+  return `<details class="reqruns" ${canNote() ? "open" : ""}><summary>Runs on ${[...days].sort().map(k => fmtDate(new Date(k + "T00:00"))).join(", ")} (${runs.filter(c => c.reqI === q.i).length} count toward this request)</summary>
+    <table class="carts"><tbody>${runs.map(c => { const lk = runLinkKey(c), l = linked(lk), mine = c.reqI === q.i, other = c.reqI != null && !mine ? others.find(o => o.i === c.reqI) : null;
+      const state = mine ? (l && !l.no ? "✓ counted (you linked it)" : "✓ counted") : l?.no ? "not counted (you excluded it)" : other ? `counts toward ${esc((other.name || "").split(/\s+/)[0])}'s ${other.d ? fmtDate(other.d) : ""} request` : "not counted";
+      const btns = !canNote() ? "" : mine ? (l && !l.no ? `<button class="linkish" data-link="auto" data-key="${esc(lk)}">Undo</button>` : `<button class="linkish" data-link="no" data-key="${esc(lk)}">Not this request</button>`)
+        : l?.no ? `<button class="linkish" data-link="auto" data-key="${esc(lk)}">Undo</button>` : `<button class="btn" data-link="yes" data-key="${esc(lk)}">Count it</button>`
+          + (teamOf(q.name) && c.row.get("operator") && !other ? ` <button class="linkish" data-addmember="${esc(c.row.get("operator"))}" title="Runs by them will count for ${esc(teamOf(q.name).name)} from now on">Add ${esc(c.row.get("operator"))} to ${esc(teamOf(q.name).name)}</button>` : "");
+      return `<tr><td>${fmtDate(c.date, { weekday: "short", day: "numeric" })} ${c.start != null ? (c.est ? "~" : "") + fmtTime(c.start) : ""}</td><td><b style="color:${instOf(c.inst)?.color}">${esc(shortName(c.inst))}</b></td>
+        <td class="sid">${esc(c.row.get("sampleId") || (c.fromPlan ? "plan row" : "—"))}</td><td>${esc(c.row.get("operator") || "no operator")}</td><td class="${mine ? "ok" : ""}">${state}</td><td style="text-align:right">${btns}</td></tr>`; }).join("")}</tbody></table>
+    ${canNote() ? `<p class="note" style="margin:6px 0 0">"Count it" makes a run count toward this request whatever its Operator says (e.g. an Assay run entered under someone else). Saved on the dashboard.</p>` : ""}</details>`;
+}
 function placedLine(q){
   const p = q.st === "Approved" && S.reqPlaced?.[q.i]; if (!p) return "";
   return `<span class="sugg">${p.alloc.length ? `In slots: ${esc(placedText(p))}` : ""}${p.moved ? ` <b class="warn">(not all on the requested day)</b>` : p.okSplit ? " (split approved)" : ""}${p.short ? ` <b class="warn">${p.short} didn't fit in the next 4 weeks</b>` : ""}</span>`;
@@ -1411,6 +1451,7 @@ function openRequest(i){
     <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
     ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
     ${q.byOp ? `<p class="desc">${q.byOp >= (q.count || 1) ? "Matched" : `${q.byOp} of ${q.count} matched`}: ${q.opRuns.length} run${q.opRuns.length > 1 ? "s" : ""} on ${[...new Set(q.opRuns.map(x => x.date))].sort().map(k => fmtDate(new Date(k + "T00:00"))).join(", ")}${q.opRuns.some(x => x.op) ? " by " + esc([...new Set(q.opRuns.map(x => x.op).filter(Boolean))].join(", ")) : ""} (${[...new Set(q.opRuns.map(x => x.src + " sheet"))].join(" and ")}), taken to be ${esc(q.name)}.</p>` : ""}
+    ${reqRunsList(q)}
     ${q.lostTo?.length ? `<p class="desc">${q.lostTo.length} more run${q.lostTo.length > 1 ? "s" : ""} by ${esc([...new Set(q.lostTo.map(x => x.op).filter(Boolean))].join(", ") || "them")} (${[...new Set(q.lostTo.map(x => fmtDate(new Date(x.date + "T00:00"))))].join(", ")}) ${q.lostTo.length > 1 ? "count" : "counts"} toward ${[...new Set(q.lostTo.map(x => `${esc(x.by.name || "another request")}'s request for ${x.by.d ? fmtDate(x.by.d) : "no date"}`))].join(" and ")} instead, which came first. Each run counts toward one request only.</p>` : ""}
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
       ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
@@ -1431,6 +1472,12 @@ function openRequest(i){
   const ok2 = $("#req-ok"); if (ok2) ok2.onclick = () => act(ok2, () => approveRequest(q, planFor(q)?.alloc?.length ? planFor(q).alloc : [{ d: q.d, inst: "", n: q.count || 1 }]));
   const ok3 = $("#req-ok-move"); if (ok3) ok3.onclick = () => act(ok3, () => approveRequest(q, grouped(S.reqPlaced[q.i].alloc)));
   const un = $("#req-unok"); if (un) un.onclick = () => act(un, () => unapproveRequest(q));
+  dlg.querySelectorAll("[data-addmember]").forEach(b => b.onclick = () => act(b, () => changeNotes(n => {
+    const t = teamOf(q.name), list = (n[TEAMS] || teams()).map(x => ({ ...x }));
+    const mine = list.find(x => looseText(x.name) === looseText(t.name)) || (list.push({ name: t.name, members: "" }), list[list.length - 1]);
+    const add = b.dataset.addmember.split(/[,;/&+]/).map(x => x.trim()).filter(x => x && !teamMembers(mine).some(m => looseText(m) === looseText(x)));
+    mine.members = [...teamMembers(mine), ...add].join(", "); n[TEAMS] = list; })));
+  dlg.querySelectorAll("[data-link]").forEach(b => b.onclick = () => { const c = S.runs.find(x => runLinkKey(x) === b.dataset.key); if (c) act(b, () => setRunLink(q, c, b.dataset.link === "auto" ? null : b.dataset.link)); });
   const rd = $("#req-day"); if (rd) rd.onclick = () => { dlg.close(); jumpTo(q.date); };
   dlg.querySelectorAll("[data-goday]").forEach(b => b.onclick = () => { dlg.close(); jumpTo(b.dataset.goday); });
   dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
