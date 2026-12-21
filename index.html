@@ -1282,7 +1282,15 @@ function requests(){
         if (!(byId || (days.has(x.date) && q.name && (nameMatches(q.name, x.operator) || nameMatches(q.name, x.notes))))) continue;
         // the same sample in the tracking sheet that day is the run the calendar shows: count that one (even if its Operator is blank or different)
         const same = sid => sid && x.target && (idChain(sid).includes(idChain(x.target)[0]) || idChain(x.target).includes(idChain(sid)[0]));
-        const twin = S.rows.find(r => dkey(r.date) === x.date && same(r.get("sampleId")));
+        let twin = S.rows.find(r => dkey(r.date) === x.date && same(r.get("sampleId")));
+        if (!twin && !String(x.target || "").trim()) {
+          // no sample ID in the plan row: if the tracking sheet already has that day's runs on that instrument, the plan row
+          // isn't shown (the day is full), so it stands for one of those runs: slot 1 = the day's first run there, slot 2 the second…
+          const dayRuns = S.rows.filter(r => dkey(r.date) === x.date && canon(r.inst) === canon(x.machine)).sort((a, b) => (a.start ?? 1e4) - (b.start ?? 1e4) || a.r - b.r);
+          const taken = k => tr.some(t => t.key === k) || cand.some(c => c.key === k);
+          twin = dayRuns[(+x.slot || 1) - 1] && !taken("t|" + dayRuns[(+x.slot || 1) - 1].r) ? dayRuns[(+x.slot || 1) - 1] : dayRuns.find(r => !taken("t|" + r.r));
+          if (!twin && dayRuns.length >= (instOf(canon(x.machine))?.cap || 4)) continue;   // that day's runs are all counted already: this row is one of them
+        }
         if (twin) { if (!tr.some(t => t.key === "t|" + twin.r) && !cand.some(c => c.key === "t|" + twin.r)) cand.push({ key: "t|" + twin.r, src: "plan", op: x.operator, inst: twin.inst, date: x.date, sid: twin.get("sampleId"), rank: rank(x.date, byId) }); continue; }
         cand.push({ key: `p|${x.date}|${canon(x.machine)}|${x.slot ?? ""}|${looseText(x.target)}`, src: "plan", op: x.operator, inst: canon(x.machine), date: x.date, sid: x.target, rank: rank(x.date, byId) }); }
       cand.push(...tr.filter(t => !cand.some(c => c.key === t.key)));
