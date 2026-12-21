@@ -697,6 +697,7 @@ function buildRuns(){
       if (c.est) {
         const usual = p.end >= 0 ? Math.max(p.end, first) : first;
         c.start = Math.max(usual, floorFor(c));
+        for (const b of bookingsOn(c.inst, dkey(c.date))) if (c.start < b.to && b.from < c.start + runMin(c.inst)) c.start = b.to;   // not inside booked time
         c.shifted = c.start > usual;
       }
       c.late = inst && dkey(c.date) === todayK && endOf(c) > dayEnd(inst);   // won't finish within today's working hours
@@ -859,6 +860,9 @@ function slotLayout(i, d, cs, now = new Date()){
   }
   // more slots than the daily limit (gaps + cartridges): drop the earliest empty ones, keep every cartridge
   for (let k = 0; out.length > Math.max(i.cap, cs.length) && k < out.length; ) { if (out[k].e) out.splice(k, 1); else k++; }
+  // still too many (runs planned inside booked time): booked-time boxes give way, but each booking keeps at least one
+  for (let k = out.length - 1; out.length > Math.max(i.cap, cs.length) && k >= 0; k--)
+    if (out[k].b && out.filter(x => x.b === out[k].b).length > 1) out.splice(k, 1);
   return out;
 }
 function slotsLeft(i, d, cs, now = new Date()){
@@ -1575,7 +1579,7 @@ function wire(isAdmin){
 const BK = "book:all";
 const bookings = () => S.notes[BK] || [];
 const bookingsOn = (inst, k) => bookings().filter(b => b.inst === inst && b.date === k).sort((a, b) => a.from - b.from);
-const bookSpan = b => `${fmtTime(b.from)}–${fmtTime(b.to % 1440)}`;
+const bookSpan = b => b.allDay ? "all day" : `${fmtTime(b.from)}–${fmtTime(b.to % 1440)}`;
 const bookTitle = b => `Booked ${bookSpan(b)}${b.title ? ": " + b.title : ""}${b.who ? " (" + b.who + ")" : ""}`;
 // a liquid handler run starting at st would clash with booked time that day
 const batchBlocked = (i, d, st) => bookingsOn(i.name, dkey(d)).some(b => b.from < st + runMin(i.name) && st < b.to);
@@ -1609,7 +1613,7 @@ function openBooking(id, day){
       <div class="projform">
         <label for="bk-inst">Instrument</label><select id="bk-inst" name="inst">${insts.map(i => `<option${i.name === v.inst ? " selected" : ""}>${esc(i.name)}</option>`).join("")}</select>
         <label for="bk-date">Date</label><input id="bk-date" name="date" type="date" required value="${v.date}">
-        <label for="bk-from">Time</label><span class="dates"><input id="bk-from" name="from" type="time" required value="${hhmm(v.from)}"> to <input name="to" type="time" required value="${hhmm(v.to % 1440)}" aria-label="End time"></span>
+        <label for="bk-from">Time</label><span class="dates"><input id="bk-from" name="from" type="time" required value="${hhmm(v.from)}"> to <input name="to" type="time" required value="${hhmm(v.to % 1440)}" aria-label="End time"><label style="display:inline-flex;gap:5px;align-items:center;margin-left:8px"><input type="checkbox" name="allday" ${v.allDay ? "checked" : ""}> All day</label></span>
         <label for="bk-title">What for</label><input id="bk-title" name="title" maxlength="80" value="${esc(v.title)}" placeholder="e.g. Maintenance, Demo for customer, Training">
         <label for="bk-who">Booked by</label><input id="bk-who" name="who" maxlength="60" value="${esc(v.who || "")}" placeholder="Optional">
         <label for="bk-note">Notes</label><textarea id="bk-note" name="note" maxlength="500" placeholder="Optional">${esc(v.note || "")}</textarea>
@@ -1617,7 +1621,12 @@ function openBooking(id, day){
       <p class="msg err" id="bk-msg" style="margin:10px 0 0"></p>
       <div class="actions">${b ? `<button type="button" class="btn" id="bk-del" style="margin-right:auto;color:var(--danger)">Delete booking</button>` : ""}<button type="button" class="btn" id="bk-close">Cancel</button><button class="btn primary">${b ? "Save changes" : "Book time"}</button></div></form>`;
     const f = $("#bk-form"), m = $("#bk-msg");
-    const read = () => ({ id: b?.id || b64url(crypto.getRandomValues(new Uint8Array(6))), inst: f.inst.value, date: f.date.value, from: excelMinutes(f.from.value), to: excelMinutes(f.to.value),
+    // "All day": the instrument's whole working day, first start (6:30 AM) to the latest finish (7:30 PM)
+    const dayOf = () => { const i = instOf(f.inst.value); return [firstStartOf(i), dayEnd(i)]; };
+    const syncAll = () => { const on = f.allday.checked; f.from.disabled = f.to.disabled = on; if (on) { const [a, e] = dayOf(); f.from.value = hhmm(a); f.to.value = hhmm(e % 1440); } };
+    f.allday.onchange = syncAll; f.inst.addEventListener("change", syncAll); syncAll();
+    const read = () => ({ id: b?.id || b64url(crypto.getRandomValues(new Uint8Array(6))), inst: f.inst.value, date: f.date.value,
+      ...(f.allday.checked ? (([a, e]) => ({ from: a, to: e, allDay: true }))(dayOf()) : { from: excelMinutes(f.from.value), to: excelMinutes(f.to.value) }),
       title: f.title.value.trim(), who: f.who.value.trim(), note: f.note.value.trim(), at: Date.now() });
     const check = () => { const x = read(); if (x.from == null || x.to == null) return;
       const cl = clash(x), other = bookingsOn(x.inst, x.date).filter(o => o.id !== x.id && o.from < x.to && x.from < o.to);
