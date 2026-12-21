@@ -150,6 +150,9 @@ aside .todaynotes h3{font-size:16px}
 .sheetrow{display:flex;gap:14px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule-2);padding:12px 0}
 .sheetrow .st{font-size:12px;color:var(--teal);margin-top:2px} .sheetrow .note{margin:2px 0 0}
 .sheetrow .fresh{font-size:12px;color:var(--ink-2);margin-top:2px} .sheetrow .fresh.err{color:var(--danger)}
+.teamhead,.teamrow{display:grid;grid-template-columns:180px 1fr 36px;gap:8px;align-items:center}
+.teamhead{font-size:12px;color:var(--ink-2);margin:12px 0 4px} .teamrow{margin-top:6px}
+.teamrow input{border:1px solid var(--rule);border-radius:5px;padding:6px 8px;background:#fff;width:100%}
 .sheetrow .btns{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .bay .big{font:600 22px/1 var(--brand);color:var(--ink);align-self:center}
 .bay .big span{font:400 12px var(--font);color:var(--ink-2)}
@@ -894,8 +897,33 @@ function adminLink(){
 // the tabs at the top of the Admin window
 const adminTabs = active => `<div class="tabs" role="tablist" style="margin-top:0">
   <button role="tab" data-atab="sheets" aria-selected="${active === "sheets"}">Sheets</button>
+  <button role="tab" data-atab="teams" aria-selected="${active === "teams"}">Teams</button>
   <button role="tab" data-atab="share" aria-selected="${active === "share"}">Share with team</button></div>`;
-function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.onclick = () => b.dataset.atab === "share" ? openShare() : openSheets()); }
+function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.onclick = () => b.dataset.atab === "share" ? openShare() : b.dataset.atab === "teams" ? openTeams() : openSheets()); }
+// teams that request time as a group: who's in each, so their runs count toward the team's requests
+function openTeams(){
+  const dlg = $("#admin"), list = teams(), row = t => `<div class="teamrow"><input data-k="name" value="${esc(t.name)}" placeholder="Team (as it's written in the request form)" aria-label="Team name">
+    <input data-k="members" value="${esc(t.members)}" placeholder="Initials or names, separated by commas" aria-label="Members"><button class="btn ghost" data-del aria-label="Remove team">✕</button></div>`;
+  dlg.innerHTML = `<div class="dlg">${adminTabs("teams")}
+    <p class="note">When a time request comes from a team (the requester name is the team, e.g. <b>Assay</b>), runs by any of its people count toward it: their initials or names as Operator, or in Notes.</p>
+    <div class="teamhead"><span>Team</span><span>People (initials or names)</span></div>
+    <div id="teamrows">${list.map(row).join("")}</div>
+    <button class="btn" id="team-add" style="margin-top:8px">Add a team</button>
+    <div class="actions"><span class="msg" id="m5"></span><button class="btn" data-close>Close</button>${canNote() ? `<button class="btn primary" id="team-save">Save teams</button>` : ""}</div></div>`;
+  dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  wireAdminTabs(dlg);
+  $("#team-add").onclick = () => $("#teamrows").insertAdjacentHTML("beforeend", row({ name: "", members: "" }));
+  $("#teamrows").onclick = e => { if (e.target.closest("[data-del]")) e.target.closest(".teamrow").remove(); };
+  const sv = $("#team-save");
+  if (sv) sv.onclick = async () => {
+    const next = [...dlg.querySelectorAll(".teamrow")].map(r => ({ name: r.querySelector("[data-k=name]").value.trim(), members: r.querySelector("[data-k=members]").value.trim() })).filter(t => t.name);
+    sv.disabled = true; msg("m5", "Saving…", true);
+    try { await changeNotes(n => { n[TEAMS] = next.length ? next : [{ name: "", members: "" }]; }); buildRuns(); render(); msg("m5", "Teams saved.", true); }
+    catch (err) { msg("m5", "Couldn't save: " + err.message + "."); }
+    sv.disabled = false;
+  };
+  if (!dlg.open) dlg.showModal();
+}
 function render(){
   const app = $("#app");
   if (S.error && !S.rows.length && !CONFIG.clientId && !S.demo) { fileGate(S.error); return; }
@@ -1193,7 +1221,18 @@ function batchCard(cs){
 /* ---------- time requests (Alpha only) ---------- */
 /* Does an operator entry ("KML", "BC, JC, LS", "Karen", "K. Mendez") name this requester ("Karen Mendez Laura")?
    Matches all initials (KML), first + last initials (KL), the first name, the last name, or the full name. */
+/* Teams: a requester that is a team (e.g. "Assay") matches runs by any of its people. Set in ⚙ Admin → Teams and kept
+   with the notes under "teams:all"; until any are saved, Assay = KML, KT, AL. */
+const TEAMS = "teams:all";
+const teams = () => S.notes?.[TEAMS] || [{ name: "Assay", members: "KML, KT, AL" }];
+const teamOf = name => teams().find(t => looseText(t.name) && looseText(t.name) === looseText(name));
+const teamMembers = t => String(t.members || "").split(/[,;/\n]+/).map(x => x.trim()).filter(Boolean);
 function nameMatches(name, operator){
+  const t = teamOf(name);
+  if (t) return [t.name, ...teamMembers(t)].some(m => personMatches(m, operator));
+  return personMatches(name, operator);
+}
+function personMatches(name, operator){
   const w = String(name || "").replace(/@.*/, "").split(/[\s._-]+/).map(looseText).filter(Boolean); if (!w.length) return false;
   const ini = new Set([w.map(x => x[0]).join(""), w[0][0] + w[w.length - 1][0], w.length > 2 ? w[0][0] + w[1][0] : ""].filter(x => x.length > 1));
   const full = w.join("");
