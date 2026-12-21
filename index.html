@@ -161,7 +161,7 @@ aside .todaynotes h3{font-size:16px}
 .bay.builds{grid-template-columns:1fr} .buildlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px}
 .buildchip{display:flex;align-items:baseline;gap:0 7px;white-space:nowrap;overflow:hidden;text-align:left;border:1px solid #DCD5EE;background:#F6F3FC;border-radius:6px;padding:2px 8px;font-size:11px;line-height:1.5;color:var(--ink-2)}
 .buildchip:hover{border-color:#B9ACDD} .buildchip.due{border-style:dashed;background:#fff}
-.buildchip b{color:var(--ink);font-size:12px} .buildchip .bd{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis}
+.buildchip b{color:var(--ink);font-size:12px} .buildchip .bl{color:var(--ink-2);font-size:11px} .buildchip .bd{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis}
 .bay .lots{grid-column:1/-1;display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px 6px;font-size:12px}
 .bay .lots span{background:var(--paper);border:1px solid var(--rule-2);border-radius:10px;padding:2px 8px;color:var(--ink-2)}
 .bay .lots span.due{border-style:dashed;background:#fff}
@@ -1003,18 +1003,25 @@ function bays(){
   }).join("") + (curView() === "alpha" ? stockCard() + buildsCard() : "") || `<div class="empty">No instruments yet.</div>`;
 }
 // Builds card: each build, when it came in, and how many runs used it (tracking sheet) or plan to (plan sheet)
+/* A run uses a build when its Sample Tube Lot, 0.2 mL Cartridge Lot or Deep Well Plate Lot holds the build's ID (SV-002)
+   or its lot number (1457660), or both ("SV-002 / 1457660"). */
+const BUILD_COLS = ["sampletubelot", "02mlcartridgelot", "deepwellplatelot", "cartridgelot"];   // as looseText() writes them
+const buildMatch = (b, v) => { const x = looseText(v); if (!x) return false; const id = looseText(b.id), lot = looseText(b.lot);
+  if (b.lotDate && /\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}/.test(String(v))) { const d = excelDate(String(v)); if (d && dkey(d) === b.lotDate) return true; }
+  return x === id || (lot && x === lot) || (id.length > 3 && x.includes(id)) || (lot.length > 4 && x.includes(lot)); };
+const buildsOfRun = c => (S.planData?.builds || []).map(b => ({ b, col: (c.row.raw || c.row).all.find(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))?.[0] })).filter(x => x.col);
 function buildsCard(){
   const B = S.planData?.builds; if (!B?.length) return "";
-  const today = dkey(new Date()), lotCols = ["0.2 mL Cartridge Lot", "Deep Well Plate Lot", "Cartridge Lot"].map(looseText);
-  const usedBy = id => { const k = looseText(id);
-    const ran = S.runs.filter(c => !c.req && (c.row.raw || c.row).all.some(([h, v]) => lotCols.some(l => looseText(h).startsWith(l)) && looseText(v) === k)).length;
-    const planned = (S.planData.rows || []).filter(x => looseText(x.lot) === k && /plan|sched/i.test(x.status) && x.date >= today).length;
+  const today = dkey(new Date());
+  const usedBy = b => {
+    const ran = S.runs.filter(c => !c.req && (c.row.raw || c.row).all.some(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))).length;
+    const planned = (S.planData.rows || []).filter(x => buildMatch(b, x.lot) && /plan|sched/i.test(x.status) && x.date >= today).length;
     return { ran, planned }; };
-  const chips = B.map(b => { const u = usedBy(b.id), due = b.received && b.received > today;
+  const chips = B.map(b => { const u = usedBy(b), due = b.received && b.received > today;
     const left = b.qty != null ? b.qty - u.ran - u.planned : null;
-    return `<button class="buildchip${due ? " due" : ""}" data-build="${esc(b.id)}" title="${esc(b.type)}${b.notes ? " · " + esc(b.notes) : ""}\nClick to find the runs that used it">
-      <b>${esc(b.id)}</b><span class="bd">${b.received ? (due ? "due " : "") + fmtDate(new Date(b.received + "T00:00"), { month: "short", day: "numeric" }) : "no date"}${u.ran ? ` · ${u.ran} run${u.ran > 1 ? "s" : ""}` : ""}${u.planned ? ` · ${u.planned} planned` : ""}${left != null ? ` · ${left} left` : ""}</span></button>`; }).join("");
-  return `<div class="bay builds" style="--c:#8E7CC3"><h2>Builds <span class="kind" style="display:inline;margin-left:4px" title="SV = Small Volume Reagent Cartridge · BC = Buffer Reagent Cartridge · date = received">SV small vol · BC buffer</span></h2><div class="buildlist">${chips}</div></div>`;
+    return `<button class="buildchip${due ? " due" : ""}" data-build="${esc(b.id)}" title="${esc(b.type)}${b.lot ? " · lot " + esc(b.lot) : ""}${b.col ? " · goes in " + esc(b.col) : ""}${b.notes ? " · " + esc(b.notes) : ""}\nClick to find the runs that used it">
+      <b>${esc(b.id)}</b>${b.lot ? `<span class="bl">${esc(b.lot)}</span>` : ""}<span class="bd">${b.received ? (due ? "due " : "") + fmtDate(new Date(b.received + "T00:00"), { month: "short", day: "numeric" }) : "no date"}${u.ran ? ` · ${u.ran} run${u.ran > 1 ? "s" : ""}` : ""}${u.planned ? ` · ${u.planned} planned` : ""}${left != null ? ` · ${left} left` : ""}</span></button>`; }).join("");
+  return `<div class="bay builds" style="--c:#8E7CC3"><h2>Builds <span class="kind" style="display:inline;margin-left:4px" title="Build ID · lot number · date received. Hover a build for its type.">ID · lot · received</span></h2><div class="buildlist">${chips}</div></div>`;
 }
 // Cartridge Lot values that mean "not from our cartridge stock" (another team's cartridges)
 const EXT_LOT = /assay|team|external|other|customer|borrow|loan|^n\/?a$|not ours/i;
@@ -1111,6 +1118,7 @@ function openRun(id){
     <p class="when"><strong style="color:${i?.color || "inherit"}">${esc(c.inst)}</strong> · ${fmtDate(c.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · ${span(c)}${c.est ? ` <span class="hint">${c.shifted ? "(estimated: not started yet, so moved to the next available time today)" : "(estimated from the day's order: no start time entered)"}</span>`
       : c.capt ? ` <span class="hint">(recorded automatically when Volume Loaded was entered${c.captWide ? `, sometime between ${fmtWhen(new Date(c.capt.from))} and ${fmtClock(c.capt.to)}: no admin dashboard was open to see it sooner` : ""})</span>` : ""}</p>
     ${x.get("sampleDesc") || c.extraDesc ? `<p class="desc">${esc(x.get("sampleDesc") || c.extraDesc)}${!x.get("sampleDesc") ? ` <span class="hint">(from the Master Tracking Sheet's sample tabs)</span>` : ""}</p>` : ""}
+    ${buildsOfRun(c).length ? `<p class="when" style="margin-top:8px">Builds: ${buildsOfRun(c).map(({ b, col }) => `<b>${esc(b.id)}</b>${b.lot ? ` (lot ${esc(b.lot)})` : ""} ${esc(b.type.replace(/ Reagent Cartridge$/i, ""))} <span class="hint">in ${esc(col)}</span>`).join(" · ")}</p>` : ""}
     <dl class="all">${x.all.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <div class="actions">${canNote() && !c.req ? `<button class="btn" id="run-fill" style="margin-right:auto">${c.filled ? "Edit added details" : "Fill in missing details"}</button>` : ""}<button class="btn" id="run-day">See the whole day</button><button class="btn primary" id="run-close">Close</button></div></div>`;
   $("#run-close").onclick = () => dlg.close();
@@ -1205,6 +1213,8 @@ const ORG_WORDS = { "E. coli": "escherichia coli ecoli", "S. aureus": "staphyloc
   "C. albicans": "candida albicans yeast", "P. aeruginosa": "pseudomonas aeruginosa", "E. faecalis": "enterococcus faecalis", "Control": "control ntc hsw negative blank no template" };
 function searchMatch(c, query){
   const q = looseText(query); if (!q) return false;
+  const bld = (S.planData?.builds || []).find(b => looseText(b.id) === q);           // a build ID also finds runs that list only its lot number
+  if (bld && buildsOfRun(c).some(x => x.b === bld)) return true;
   const orgText = looseText(c.org) + " " + (ORG_WORDS[c.org] || "").split(" ").map(looseText).join(" ");
   if (orgText.includes(q) || detectOrg(query) === c.org) return true;
   const hay = [c.org, c.inst, shortName(c.inst), ...c.row.all.map(([, v]) => v)].map(looseText).join(" ") + " " + orgText;
@@ -2179,12 +2189,16 @@ function parseBuilds(wb){
       const at = (...ks) => { for (const i of order) if (i >= 0 && i < row.length && ks.some(k => near[i].includes(k))) return i; return -1; };
       const cd = at("received", "datereceived", "arrived", "date"); if (cd < 0) continue;
       const ct = at("type", "reagent", "description", "cartridge"), cq = at("qty", "quantity", "units", "count"), cn = at("notes", "comment");
+      const cl = order.find(i => i >= 0 && i < row.length && ["lot", "lotno", "lotnumber", "mfglot", "manufacturerlot", "vendorlot"].includes(near[i])) ?? -1;   // the build's lot number
+      const cu = at("usedas", "usedin", "column", "goesin", "trackingcolumn");                       // which tracking column it goes in (optional)
       for (let k = r + 1; k < v.length; k++) {
         const id = String(v[k]?.[cb] ?? "").trim(); if (!id) { if (!String(v[k]?.[cd] ?? "").trim()) break; continue; }
         if (id.length > 30) break;
         const d = excelDate(v[k][cd]);
         out.push({ id, type: String(ct >= 0 ? v[k][ct] : "").trim() || (BUILD_TYPES.find(([re]) => re.test(id)) || [, ""])[1],
-          received: d ? dkey(d) : "", qty: cq >= 0 && v[k][cq] !== "" && !isNaN(+v[k][cq]) ? +v[k][cq] : null, notes: String(cn >= 0 ? v[k][cn] : "").trim() });
+          received: d ? dkey(d) : "", qty: cq >= 0 && v[k][cq] !== "" && !isNaN(+v[k][cq]) ? +v[k][cq] : null, notes: String(cn >= 0 ? v[k][cn] : "").trim(),
+          ...(cl >= 0 && typeof v[k][cl] === "number" && v[k][cl] > 30000 && v[k][cl] < 70000   // a lot that Excel turned into a date (e.g. 2026-06-05)
+            ? { lot: dkey(excelDate(v[k][cl])), lotDate: dkey(excelDate(v[k][cl])) } : { lot: String(cl >= 0 ? v[k][cl] ?? "" : "").trim() }), col: String(cu >= 0 ? v[k][cu] ?? "" : "").trim() });
       }
       return out;
     }
