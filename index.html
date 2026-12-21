@@ -1597,8 +1597,8 @@ function bookList(){
 }
 function openBooking(id, day){
   const dlg = $("#run"), b = id ? bookings().find(x => x.id === id) : null; if (id && !b) return;
-  const edit = canNote(), insts = vInsts().filter(i => !i.retired || i.retired > midnight(new Date()));
-  const v = b || { inst: insts[0]?.name || "", date: day || dkey(new Date()), from: firstStartOf(insts[0]), to: firstStartOf(insts[0]) + 120, title: "", who: "", note: "" };
+  const edit = canNote(), insts = vInsts();   // retired ones too: time before they left can still be booked or edited
+  const v = b || { inst: (insts.find(i => activeOn(i, midnight(new Date()))) || insts[0])?.name || "", date: day || dkey(new Date()), from: firstStartOf(insts[0]), to: firstStartOf(insts[0]) + 120, title: "", who: "", note: "" };
   const clash = bb => (S.byDay.get(bb.date) || []).filter(c => c.inst === bb.inst && c.start != null && c.start < bb.to && bb.from < endOf(c));
   if (!edit) {
     const cl = clash(v);
@@ -1611,7 +1611,7 @@ function openBooking(id, day){
     dlg.innerHTML = `<form class="dlg" id="bk-form"><h2>${b ? "Edit booked time" : "Book time on an instrument"}</h2>
       <p class="note">For time on a machine that isn't a cartridge run: maintenance, a demo, training, a service visit. It blocks those slots on the calendar, and time requests won't be suggested there.</p>
       <div class="projform">
-        <label for="bk-inst">Instrument</label><select id="bk-inst" name="inst">${insts.map(i => `<option${i.name === v.inst ? " selected" : ""}>${esc(i.name)}</option>`).join("")}</select>
+        <label for="bk-inst">Instrument</label><select id="bk-inst" name="inst">${insts.map(i => `<option value="${esc(i.name)}"${i.name === v.inst ? " selected" : ""}>${esc(i.name)}${i.retired ? ` (until ${fmtDate(i.retired, { month: "short", day: "numeric" })})` : i.from && i.from > midnight(new Date()) ? ` (from ${fmtDate(i.from, { month: "short", day: "numeric" })})` : ""}</option>`).join("")}</select>
         <label for="bk-date">Date</label><input id="bk-date" name="date" type="date" required value="${v.date}">
         <label for="bk-from">Time</label><span class="dates"><input id="bk-from" name="from" type="time" required value="${hhmm(v.from)}"> to <input name="to" type="time" required value="${hhmm(v.to % 1440)}" aria-label="End time"><label style="display:inline-flex;gap:5px;align-items:center;margin-left:8px"><input type="checkbox" name="allday" ${v.allDay ? "checked" : ""}> All day</label></span>
         <label for="bk-title">What for</label><input id="bk-title" name="title" maxlength="80" value="${esc(v.title)}" placeholder="e.g. Maintenance, Demo for customer, Training">
@@ -1630,7 +1630,8 @@ function openBooking(id, day){
       title: f.title.value.trim(), who: f.who.value.trim(), note: f.note.value.trim(), at: Date.now() });
     const check = () => { const x = read(); if (x.from == null || x.to == null) return;
       const cl = clash(x), other = bookingsOn(x.inst, x.date).filter(o => o.id !== x.id && o.from < x.to && x.from < o.to);
-      m.textContent = x.to <= x.from ? "The end time must be after the start." : cl.length ? `Heads up: this overlaps ${cl.length} cartridge run${cl.length > 1 ? "s" : ""} on ${x.inst} (${cl.map(c => label(c) + " " + span(c)).join(", ")}).`
+      const ii = instOf(x.inst), dd = x.date ? new Date(x.date + "T00:00") : null;
+      m.textContent = x.to <= x.from ? "The end time must be after the start." : ii && dd && !activeOn(ii, dd) ? `Heads up: ${x.inst} isn't in service on that date.` : cl.length ? `Heads up: this overlaps ${cl.length} cartridge run${cl.length > 1 ? "s" : ""} on ${x.inst} (${cl.map(c => label(c) + " " + span(c)).join(", ")}).`
         : other.length ? `Heads up: ${x.inst} already has time booked then (${other.map(bookSpan).join(", ")}).` : ""; };
     f.oninput = check; check();
     f.onsubmit = async e => {
