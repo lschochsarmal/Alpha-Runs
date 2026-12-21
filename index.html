@@ -1234,13 +1234,14 @@ function nameMatches(name, operator){
 }
 function personMatches(name, operator){
   const w = String(name || "").replace(/@.*/, "").split(/[\s._-]+/).map(looseText).filter(Boolean); if (!w.length) return false;
-  const ini = new Set([w.map(x => x[0]).join(""), w[0][0] + w[w.length - 1][0], w.length > 2 ? w[0][0] + w[1][0] : ""].filter(x => x.length > 1));
+  const ini = new Set(w.length > 1 ? [w.map(x => x[0]).join(""), w[0][0] + w[w.length - 1][0], w.length > 2 ? w[0][0] + w[1][0] : ""].filter(x => x.length > 1) : []);   // initials only for full names
   const full = w.join("");
   return String(operator || "").split(/[,;/&+]|\band\b/i).map(t => t.trim()).filter(Boolean).some(t => {
     const lt = looseText(t); if (!lt) return false;
     if (ini.has(lt) || lt === full) return true;
     const tw = t.split(/[\s.]+/).map(looseText).filter(Boolean);
-    return tw.some(x => x.length > 2 && w.includes(x)) || (tw.length === 2 && tw[0].length === 1 && w[0][0] === tw[0] && w.includes(tw[1]));
+    // several people in one cell with spaces ("KT AL", "KML LS"): any word that is this person's initials or name
+    return tw.some(x => x === full || ini.has(x) || (x.length > 2 && w.includes(x))) || (tw.length === 2 && tw[0].length === 1 && w[0][0] === tw[0] && w.includes(tw[1]));
   });
 }
 /* An admin can approve a request on the dashboard, including a split over several days ("they asked for 8 on
@@ -1288,12 +1289,14 @@ function requests(){
   });
   // each run counts toward one request only, up to the number of cartridges it asked for: earliest requests choose first,
   // taking runs on their own day before other days (so two requests from the same person don't share runs)
-  const claimed = new Set();
+  const claimed = new Map();
   for (const q of qs.slice().sort((a, b) => (a.d || 0) - (b.d || 0) || (a.submitted || 0) - (b.submitted || 0))) {
     q.opRuns = [];
-    for (const c of q.cand) { if (q.opRuns.length >= (q.count || 1)) break; if (claimed.has(c.key)) continue; claimed.add(c.key); q.opRuns.push(c); }
+    for (const c of q.cand) { if (q.opRuns.length >= (q.count || 1)) break; if (claimed.has(c.key)) continue; claimed.set(c.key, q); q.opRuns.push(c); }
     q.claimed = new Set(q.opRuns.map(c => c.key));
   }
+  // runs that would have matched but already count toward an earlier request (shown in the request window)
+  for (const q of qs) q.lostTo = q.opRuns.length < (q.count || 1) ? q.cand.filter(c => claimed.get(c.key) && claimed.get(c.key) !== q).map(c => ({ ...c, by: claimed.get(c.key) })) : [];
   return qs.map(q => {
     const byOp = q.opRuns.length;
     const auto = q.sheetSt !== "Declined" && ((q.samples.length && q.samples.every(x => known.has(looseText(x)))) || (byOp && byOp >= (q.count || 1)));
@@ -1397,6 +1400,7 @@ function openRequest(i){
     <h2>Request for ${q.d ? fmtDate(q.d, { weekday: "long", day: "numeric", month: "long" }) : "no date given"}</h2>
     ${q.desc ? `<p class="desc">${esc(q.desc)}</p>` : ""}
     ${q.byOp ? `<p class="desc">${q.byOp >= (q.count || 1) ? "Matched" : `${q.byOp} of ${q.count} matched`}: ${q.opRuns.length} run${q.opRuns.length > 1 ? "s" : ""} on ${[...new Set(q.opRuns.map(x => x.date))].sort().map(k => fmtDate(new Date(k + "T00:00"))).join(", ")}${q.opRuns.some(x => x.op) ? " by " + esc([...new Set(q.opRuns.map(x => x.op).filter(Boolean))].join(", ")) : ""} (${[...new Set(q.opRuns.map(x => x.src + " sheet"))].join(" and ")}), taken to be ${esc(q.name)}.</p>` : ""}
+    ${q.lostTo?.length ? `<p class="desc">${q.lostTo.length} more run${q.lostTo.length > 1 ? "s" : ""} by ${esc([...new Set(q.lostTo.map(x => x.op).filter(Boolean))].join(", ") || "them")} (${[...new Set(q.lostTo.map(x => fmtDate(new Date(x.date + "T00:00"))))].join(", ")}) ${q.lostTo.length > 1 ? "count" : "counts"} toward ${[...new Set(q.lostTo.map(x => `${esc(x.by.name || "another request")}'s request for ${x.by.d ? fmtDate(x.by.d) : "no date"}`))].join(" and ")} instead, which came first. Each run counts toward one request only.</p>` : ""}
     ${fit ? `<div class="suggestbox"><b>${esc(fit)}.</b> ${planFor(q).alloc.length ? "Suggested booking:" : "No free slots in the next 4 weeks."}
       ${planFor(q).alloc.length ? `<ul>${planFor(q).alloc.map(a => `<li><button class="linkish" data-goday="${dkey(a.d)}">${fmtDate(a.d, { weekday: "long", month: "short", day: "numeric" })}</button>: ${a.n} cartridge${a.n > 1 ? "s" : ""} on ${esc(a.inst)}</li>`).join("")}</ul>` : ""}
       ${planFor(q).pastLatest ? `<div class="warn">This goes past their latest acceptable date.</div>` : ""}
