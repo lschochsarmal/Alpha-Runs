@@ -1011,12 +1011,12 @@ const BUILD_COLS = ["sampletubelot", "02mlcartridgelot", "deepwellplatelot", "ca
 const buildMatch = (b, v) => { const x = looseText(v); if (!x) return false; const id = looseText(b.id), lot = looseText(b.lot);
   if (b.lotDate && /\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}/.test(String(v))) { const d = excelDate(String(v)); if (d && dkey(d) === b.lotDate) return true; }
   return x === id || (lot && x === lot) || (id.length > 3 && x.includes(id)) || (lot.length > 4 && x.includes(lot)); };
-const buildsOfRun = c => (S.planData?.builds || []).map(b => ({ b, col: (c.row.raw || c.row).all.find(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))?.[0] })).filter(x => x.col);
+const buildsOfRun = c => (S.planData?.builds || []).map(b => ({ b, col: c.row.all.find(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))?.[0] })).filter(x => x.col).map(x => ({ ...x, col: x.col.replace(/ \(added on the dashboard\)$/, ""), dash: /added on the dashboard/.test(x.col) }));
 function buildsCard(){
   const B = S.planData?.builds; if (!B?.length) return "";
   const today = dkey(new Date());
   const usedBy = b => {
-    const ran = S.runs.filter(c => !c.req && (c.row.raw || c.row).all.some(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))).length;
+    const ran = S.runs.filter(c => !c.req && c.row.all.some(([h, v]) => BUILD_COLS.some(l => looseText(h).startsWith(l)) && buildMatch(b, v))).length;
     const planned = (S.planData.rows || []).filter(x => buildMatch(b, x.lot) && /plan|sched/i.test(x.status) && x.date >= today).length;
     return { ran, planned }; };
   const chips = B.map(b => { const u = usedBy(b), due = b.received && b.received > today;
