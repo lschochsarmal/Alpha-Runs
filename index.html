@@ -805,23 +805,42 @@ function fillSnap(f){
 }
 // each saved entry goes to one run: its exact run if it's still there, otherwise the same sample (or FCC) on the same day and
 // instrument, otherwise (an entry saved on a plan row with no sample ID) the run in the same slot that day
+// two entries for the same run (e.g. details typed again after they seemed to vanish): one combined entry, the newer value winning
+function mergeFills(list){
+  const ord = list.slice().sort((a, b) => (a.at || 0) - (b.at || 0)), last = ord[ord.length - 1], m = { key: last.key, snap: last.snap, at: last.at, cols: {} };
+  for (const f of ord) {
+    Object.assign(m.cols, Object.fromEntries(Object.entries(f.cols || {}).filter(([, v]) => String(v ?? "").trim())));
+    for (const k of ["start", "end", "species", ...FILL_FIELDS.map(([k]) => k)]) if (f[k] != null && f[k] !== "") m[k] = f[k];
+  }
+  m.parts = ord; return m;
+}
+// each saved entry goes to its run: its exact run if it's still there, otherwise the same sample (or FCC) on the same day and
+// instrument, otherwise (an entry saved on a plan row with no sample ID) the run in the same slot that day.
+// When two entries land on the same run they're shown merged (and can be merged for good in ⚙ Admin → Added details).
 function attachFills(rows){
-  const out = new Map(), fills = fillList(), byKey = new Map(fills.map(f => [f.key, f])), used = new Set();
-  for (const r of rows) { const f = byKey.get(runKey(r)); if (f && !used.has(f)) { out.set(r, f); used.add(f); f.moved = false; } }
+  const at = new Map(), fills = fillList(), used = new Set(), add = (r, f) => { (at.get(r) || at.set(r, []).get(r)).push(f); used.add(f); };
+  const byKey = new Map(); for (const f of fills) (byKey.get(f.key) || byKey.set(f.key, []).get(f.key)).push(f);
+  for (const r of rows) for (const f of byKey.get(runKey(r)) || []) if (!used.has(f)) { add(r, f); f.moved = false; }
   const chainEq = (a, b) => { const x = idChain(a), y = idChain(b); return x.length && y.length && (x.includes(y[0]) || y.includes(x[0])); };
   for (const f of fills) {
     if (used.has(f)) continue;
     const sn = fillSnap(f), sids = [sn.sid, f.cols?.["Sample ID"], f.sampleId].filter(x => looseText(x));
     const day = rows.filter(r => dkey(r.date) === sn.date && canon(r.inst) === canon(sn.inst)).sort((a, b) => (a.start ?? 1e4) - (b.start ?? 1e4) || a.r - b.r);
-    const cands = day.filter(r => !out.has(r));
-    let pick = sids.length ? cands.find(r => sids.some(x => chainEq(x, r.get("sampleId") || r.target))) : null;
-    if (!pick && looseText(sn.fcc)) pick = cands.find(r => looseText(r.get("fcc")) === looseText(sn.fcc));
-    if (!pick && !sids.length && sn.slot && day[+sn.slot - 1] && !out.has(day[+sn.slot - 1])) pick = day[+sn.slot - 1];
+    let pick = sids.length ? day.find(r => sids.some(x => chainEq(x, r.get("sampleId") || r.target))) : null;
+    if (!pick && looseText(sn.fcc)) pick = day.find(r => looseText(r.get("fcc")) === looseText(sn.fcc));
+    if (!pick && !sids.length && sn.slot && day[+sn.slot - 1] && !at.has(day[+sn.slot - 1])) pick = day[+sn.slot - 1];
     f.moved = !!pick;
-    if (pick) { out.set(pick, f); used.add(f); }
+    if (pick) add(pick, f);
   }
   S.fillOrphans = fills.filter(f => !used.has(f));
-  return out;
+  S.fillDups = [...at.values()].filter(l => l.length > 1);
+  return new Map([...at].map(([r, l]) => [r, l.length > 1 ? mergeFills(l) : l[0]]));
+}
+async function mergeForGood(parts, c){            // replace several entries by one, on run c
+  const m = mergeFills(parts), r = c.row.raw || c.row, keys = new Set(parts.map(f => f.key + "|" + (f.at || "")));
+  const x = { key: c.key, at: Date.now(), cols: m.cols, snap: { date: dkey(c.date), inst: c.inst, sid: r.get("sampleId") || r.target || "", fcc: r.get("fcc") || "", slot: r.slot ?? "", src: c.fromPlan ? "plan" : "tracking" } };
+  for (const k of ["start", "end", "species", ...FILL_FIELDS.map(([k]) => k)]) if (m[k] != null && m[k] !== "") x[k] = m[k];
+  await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => !keys.has(o.key + "|" + (o.at || ""))).concat(x); });
 }
 const runKey = r => r.planned ? `p|${dkey(r.date)}|${r.inst}|${r.slot ?? ""}|${looseText(r.target) || "#" + r.r}` : rowKey(r);
 // the columns of the sheet a run comes from (tracking sheet, or the liquid handler sheet)
@@ -953,25 +972,32 @@ function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.
    lost their run (attach them again), and a CSV download as a backup. */
 function openAdded(){
   const dlg = $("#admin"), list = fillList().slice().sort((a, b) => fillSnap(b).date.localeCompare(fillSnap(a).date));
-  const runOf = f => S.runs.find(c => c.filled === f);
+  const runOf = f => S.runs.find(c => c.filled === f || c.filled?.parts?.includes(f));
   const vals = f => [...Object.entries(f.cols || {}), ...(f.species ? [["Organism", f.species]] : []), ...(f.start != null ? [["Start", fmtTime(f.start)]] : []), ...(f.end != null ? [["End", fmtTime(f.end % 1440)]] : []),
     ...FILL_FIELDS.filter(([k]) => f[k] && k !== "species").map(([k, h]) => [h, f[k]])];
   const row = f => { const c = runOf(f), sn = fillSnap(f), d = new Date(sn.date + "T00:00");
-    const opts = c ? "" : S.runs.filter(x => !x.req && dkey(x.date) === sn.date && !x.filled).map(x => `<option value="${x.id}">${esc(shortName(x.inst))} ${x.start != null ? fmtTime(x.start) : ""} ${esc(x.row.get("sampleId") || (x.fromPlan ? "plan row" : "—"))}</option>`).join("");
+    const opts = c ? "" : S.runs.filter(x => !x.req && dkey(x.date) === sn.date).map(x => `<option value="${x.id}">${esc(shortName(x.inst))} ${x.start != null ? fmtTime(x.start) : ""} ${esc(x.row.get("sampleId") || (x.fromPlan ? "plan row" : "—"))}${x.filled ? " (has details: merge)" : ""}</option>`).join("");
     return `<tr class="${c ? "" : "orphan"}"><td>${fmtDate(d, { month: "short", day: "numeric" })}</td><td>${esc(shortName(sn.inst || ""))}</td>
-      <td>${c ? `<button class="linkish" data-openrun="${c.id}">${esc(c.row.get("sampleId") || "run")}</button>${f.moved ? ` <span class="hint">(found again after the sheet changed)</span>` : ""}` : `<b class="warn">No run found</b>${opts ? `<br><select data-reattach="${esc(f.key)}"><option value="">Attach to…</option>${opts}</select>` : ""}`}</td>
+      <td>${c ? `<button class="linkish" data-openrun="${c.id}">${esc(c.row.get("sampleId") || "run")}</button>${c.filled?.parts ? ` <span class="hint">(${c.filled.parts.length} entries for this run, shown combined)</span>${c.filled.parts[c.filled.parts.length - 1] === f ? ` <button class="btn" data-merge="${c.id}" style="padding:2px 8px;font-size:12px">Merge into one</button>` : ""}` : f.moved ? ` <span class="hint">(found again after the sheet changed)</span>` : ""}` : `<b class="warn">No run found</b>${opts ? `<br><select data-reattach="${esc(f.key)}|${f.at || ""}"><option value="">Attach to (or merge into)…</option>${opts}</select>` : ""}`}</td>
       <td class="vals">${vals(f).map(([h, v]) => `<span><i>${esc(h)}</i> ${esc(v)}${c && sheetHas(c.row.raw || c.row, h) ? ` <span class="hint">(sheet now has ${esc((c.row.raw || c.row).all.find(([x]) => x === h)?.[1])})</span>` : ""}</span>`).join("")}</td></tr>`; };
   dlg.innerHTML = `<div class="dlg">${adminTabs("added")}
     <p class="note">Everything typed into <b>Fill in missing details</b>. It's never deleted when the sheets change: if a run's row changes (a sample ID or FCC added, moved from the plan to the tracking sheet), its details find the run again by date, instrument and sample. Where the sheet now has its own value, the sheet's is used, and yours is still kept here.</p>
+    ${S.fillDups?.length ? `<div class="desc" style="margin:8px 0">${S.fillDups.length} run${S.fillDups.length > 1 ? "s have" : " has"} more than one saved entry (details typed again). They're shown combined, the newer value winning where both have one. Click <b>Merge into one</b> to keep them as a single entry.</div>` : ""}
     ${S.fillOrphans?.length ? `<div class="error" style="margin:8px 0">${S.fillOrphans.length} saved entr${S.fillOrphans.length > 1 ? "ies have" : "y has"} no matching run right now. Pick the run below to attach ${S.fillOrphans.length > 1 ? "them" : "it"} again.</div>` : ""}
     ${list.length ? `<div class="addedwrap"><table class="carts added"><thead><tr><th>Day</th><th></th><th>Run</th><th>Saved details</th></tr></thead><tbody>${list.map(row).join("")}</tbody></table></div>` : `<div class="empty">Nothing added on the dashboard yet.</div>`}
     <div class="actions"><span class="msg" id="m6"></span>${list.length ? `<button class="btn" id="added-csv">Download as CSV</button>` : ""}<button class="btn primary" data-close>Close</button></div></div>`;
   dlg.querySelector("[data-close]").onclick = () => dlg.close();
   wireAdminTabs(dlg);
   dlg.querySelectorAll("[data-openrun]").forEach(b => b.onclick = () => { dlg.close(); openRun(+b.dataset.openrun); });
+  dlg.querySelectorAll("[data-merge]").forEach(b => b.onclick = async () => {
+    const c = S.runs[+b.dataset.merge]; if (!c?.filled?.parts) return; b.disabled = true; msg("m6", "Merging…", true);
+    try { await mergeForGood(c.filled.parts, c); buildRuns(); render(); openAdded(); } catch (err) { msg("m6", "Couldn't merge: " + err.message + "."); }
+  });
   dlg.querySelectorAll("[data-reattach]").forEach(sel => sel.onchange = async () => {
-    const c = S.runs[+sel.value]; if (!c) return; const key = sel.dataset.reattach, r = c.row.raw || c.row; msg("m6", "Saving…", true);
-    try { await changeNotes(n => { const f = (n[FILL] || []).find(o => o.key === key); if (!f) return; f.key = c.key;
+    const c = S.runs[+sel.value]; if (!c) return; const [key, atv] = [sel.dataset.reattach.replace(/\|[^|]*$/, ""), sel.dataset.reattach.split("|").pop()], r = c.row.raw || c.row; msg("m6", "Saving…", true);
+    const me = fillList().find(o => o.key === key && String(o.at || "") === atv);
+    if (me && c.filled) { try { await mergeForGood([...(c.filled.parts || [c.filled]), me], c); buildRuns(); render(); openAdded(); } catch (err) { msg("m6", "Couldn't merge: " + err.message + "."); } return; }
+    try { await changeNotes(n => { const f = (n[FILL] || []).find(o => o.key === key && String(o.at || "") === atv); if (!f) return; f.key = c.key;
         f.snap = { date: dkey(c.date), inst: c.inst, sid: r.get("sampleId") || r.target || "", fcc: r.get("fcc") || "", slot: r.slot ?? "", src: c.fromPlan ? "plan" : "tracking" }; });
       buildRuns(); render(); openAdded(); } catch (err) { msg("m6", "Couldn't save: " + err.message + "."); }
   });
@@ -1286,13 +1312,15 @@ function openFill(c){
     if (x.end != null && st != null && x.end <= st) { $("#fill-msg").textContent = "The end time must be after the start."; return; }
     const btn = fm.querySelector(".btn.primary"); btn.disabled = true; btn.textContent = "Saving…";
     const empty = !Object.keys(x.cols).length && x.start == null && x.end == null && !x.species;
-    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); if (!empty) n[FILL].push(x); }); S.notice = null; }
+    const parts = new Set((c.filled?.parts || (c.filled ? [c.filled] : [])).map(o => o.key + "|" + (o.at || "")));   // the entries this run had (merged ones too) become this one
+    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key && !parts.has(o.key + "|" + (o.at || ""))); if (!empty) n[FILL].push(x); }); S.notice = null; }
     catch (err) { S.notice = "Couldn't save the details: " + err.message + "."; }
     back();
   };
   const clr = $("#fill-clear"); if (clr) clr.onclick = async () => {
     clr.disabled = true;
-    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key); }); } catch (err) { S.notice = "Couldn't remove the details: " + err.message + "."; }
+    const parts = new Set((c.filled?.parts || [c.filled]).map(o => o.key + "|" + (o.at || "")));
+    try { await changeNotes(n => { n[FILL] = (n[FILL] || []).filter(o => o.key !== key && !parts.has(o.key + "|" + (o.at || ""))); }); } catch (err) { S.notice = "Couldn't remove the details: " + err.message + "."; }
     back();
   };
 }
