@@ -247,6 +247,11 @@ aside .todaynotes h3{font-size:16px}
 .projrow .pd{margin-left:auto;color:#4a5f63;font-size:12px;white-space:nowrap}
 .day:hover{background:#F7F9FA}
 .day.past{background:var(--past)}
+.day.closed{background:repeating-linear-gradient(135deg,#EEF1F2 0 6px,#F6F8F8 6px 12px)}
+.day.closed .num{color:#A9B4B7}
+.day.holiday{background:repeating-linear-gradient(135deg,#E7EAEC 0 6px,#F1F3F4 6px 12px)}
+.holname{display:inline-block;margin-left:6px;font:500 11px/1.2 var(--cond);color:#5E6D70;background:#fff;border:1px solid var(--rule);border-radius:4px;padding:1px 5px;cursor:pointer;vertical-align:1px}
+.holbar{margin:10px 0 0;padding:8px 10px;border-radius:6px;background:#EEF1F2;font-size:13px;color:var(--ink-2)}
 .day.past:hover{background:#E8EBED}
 .day.out .num{color:#B8C0C8}
 .day.today{background:var(--today)}
@@ -732,7 +737,7 @@ function placeRequests(){
   const alpha = S.settings.instruments.filter(i => !i.batch && viewOf(i.name) === "alpha");
   const added = [];
   const firstSlot = (i, d) => {             // earliest start on day d for instrument i, or null
-    if (!activeOn(i, d)) return null;
+    if (!activeOn(i, d) || holidayOn(dkey(d))) return null;
     const k = dkey(d), cs = (S.byDay.get(k) || []).filter(c => c.inst === i.name), run = runMin(i.name);
     if (cs.length >= i.cap) return null;
     const busy = [...cs.filter(c => c.start != null).map(c => [c.start, endOf(c)]), ...bookingsOn(i.name, k).map(b => [b.from, b.to])];
@@ -862,12 +867,14 @@ function slotLayout(i, d, cs, now = new Date()){
   }
   // more slots than the daily limit (gaps + cartridges): drop the earliest empty ones, keep every cartridge
   for (let k = 0; out.length > Math.max(i.cap, cs.length) && k < out.length; ) { if (out[k].e) out.splice(k, 1); else k++; }
+  if (holidayOn(dkey(d))) for (const x of out) if (x.e === "free") x.e = "gone";   // holiday: no free slots
   // still too many (runs planned inside booked time): booked-time boxes give way, but each booking keeps at least one
   for (let k = out.length - 1; out.length > Math.max(i.cap, cs.length) && k >= 0; k--)
     if (out[k].b && out.filter(x => x.b === out[k].b).length > 1) out.splice(k, 1);
   return out;
 }
 function slotsLeft(i, d, cs, now = new Date()){
+  if (holidayOn(dkey(d))) return 0;                       // nothing runs on a holiday
   if (!i.batch && activeOn(i, d) && d >= midnight(now)) return slotLayout(i, d, cs, now).filter(x => x.e === "free").length;
   const today = midnight(now);
   if (!activeOn(i, d) || d < today) return 0;
@@ -980,7 +987,8 @@ function bays(){
     const next = S.runs.find(c => c.inst === i.name && UPCOMING.includes(status(c, now)));
     const done = mine.filter(c => status(c, now) === "Completed").length;
     let st;
-    if (off && i.from && today < i.from) st = `Arrives <b>${fmtDate(i.from)}</b>`;
+    if (holidayOn(dkey(today)) && !mine.length) st = `Holiday today: <b>${esc(holidayOn(dkey(today)).name || "Holiday")}</b>`;
+    else if (off && i.from && today < i.from) st = `Arrives <b>${fmtDate(i.from)}</b>`;
     else if (off) st = `Retired ${fmtDate(i.retired)}`;
     else if (live) st = i.batch ? `<b>Running ${mine.filter(c => status(c, now) === "Running").length} cartridges</b> · done ~${fmtTime(endMin(live) % 1440)}`
                                : `<b>Running ${esc(label(live))}</b> · done ~${fmtTime(endMin(live) % 1440)}`;
@@ -1075,7 +1083,8 @@ function calendar(){
   for (let n = 0; n < weeks * 7; n++) {
     const d = addDays(start, n), k = dkey(d), carts = (S.byDay.get(k) || []).filter(c => inView(c) && !S.hidden.has(c.inst));
     if (n % 7 === 0) { cells += projLane(d); W = reqWeekLanes(d); }
-    const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel", n % 7 === 6 && "eow"].filter(Boolean).join(" ");
+    const hol = holidayOn(k), closed = hol || (d.getDay() % 6 === 0 && !carts.length && !bookings().some(b => b.date === k));   // weekends with nothing on, and holidays
+    const cls = [d.getMonth() !== m.getMonth() && "out", d < today && "past", +d === +today && "today", S.selected === k && "sel", n % 7 === 6 && "eow", closed && "closed", hol && "holiday"].filter(Boolean).join(" ");
     const lines = vInsts().filter(i => !S.hidden.has(i.name)).map(i => {
       const cs = carts.filter(c => c.inst === i.name);
       if (!cs.length && !bookingsOn(i.name, k).length) return "";
@@ -1088,7 +1097,7 @@ function calendar(){
       return `<div class="line${i.batch ? " batch" : ""}" style="--c:${i.color};--ic:${i.color}" title="${esc(i.name)}${i.batch ? " · one run of up to " + i.cap : ""}"><span class="tag">${esc(shortName(i.name))}</span><span class="slots">${slots}</span><span class="cnt">${cs.length}/${i.cap}</span></div>`;
     }).join("");
     const total = carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""}` : "no runs";
-    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}</span>${lines}${reqMarks(k)}${noteMark(k)}${reqLaneCells(W, n % 7)}</button>`;
+    cells += `<button class="day ${cls}" data-day="${k}" aria-label="${fmtDate(d, {weekday:"long", day:"numeric", month:"long"})}: ${total}"><span class="num">${d.getDate()}${hol ? `<span class="holname" data-hol="${esc(hol.id)}" title="Holiday${canNote() ? ": click to edit" : ""}">${esc(hol.name || "Holiday")}</span>` : ""}</span>${lines}${reqMarks(k)}${noteMark(k)}${reqLaneCells(W, n % 7)}</button>`;
   }
   const monthCarts = S.runs.filter(c => inView(c) && c.date.getMonth() === m.getMonth() && c.date.getFullYear() === m.getFullYear()).length;
   return `
@@ -1097,7 +1106,7 @@ function calendar(){
       <button class="btn" id="next" aria-label="Next month">›</button>
       <h3>${m.toLocaleDateString([], { month: "long", year: "numeric" })}</h3>
       <button class="btn" id="tod">Today</button>
-      ${canNote() ? `<button class="btn" id="addproj" title="Add a project that spans several days">+ Project</button><button class="btn" id="addbook" title="Reserve an instrument for a block of time (maintenance, a demo, training…)">+ Book time</button>` : ""}
+      ${canNote() ? `<button class="btn" id="addproj" title="Add a project that spans several days">+ Project</button><button class="btn" id="addhol" title="Mark a holiday or lab closure: no runs are planned or suggested on it">+ Holiday</button><button class="btn" id="addbook" title="Reserve an instrument for a block of time (maintenance, a demo, training…)">+ Book time</button>` : ""}
       <span class="source">${monthCarts} cartridges this month</span>
       <div class="legend">
         <span class="seg" role="group" aria-label="Colour boxes by"><span>Colour by</span><button data-colorby="organism" aria-pressed="${colorBy() === "organism"}">Organism</button><button data-colorby="instrument" aria-pressed="${colorBy() === "instrument"}">Instrument</button></span>
@@ -1550,6 +1559,7 @@ function side(){
     return `<h3>${fmtDate(d, {weekday:"long", day:"numeric", month:"long", year:"numeric"})}</h3>
       <div class="sub">${carts.length ? `${carts.length} cartridge${carts.length > 1 ? "s" : ""} run or scheduled` : "Nothing run or scheduled"} · <button class="linkish" id="back">Back to overview</button></div>
       ${dayProjects(S.selected)}
+      ${holidayOn(S.selected) ? `<div class="holbar">Holiday: <b>${esc(holidayOn(S.selected).name || "Holiday")}</b>. No runs planned or suggested.${canNote() ? ` <button class="linkish" data-hol="${esc(holidayOn(S.selected).id)}">Edit</button>` : ""}</div>` : canNote() ? `<button class="linkish" style="margin-top:8px" data-newhol="${S.selected}">Mark this day as a holiday</button>` : ""}
       ${dayBookings(S.selected)}
       ${notesBlock(S.selected)}
       ${curView() === "alpha" && openReqs().some(q => q.date === S.selected) ? `<h4 class="ihead" style="--c:var(--running)">Time requests <span></span></h4>${openReqs().filter(q => q.date === S.selected).map(q => `<div class="mini req" data-req="${q.i}" tabindex="0"><span class="pill ${reqSt(q)}">${reqSt(q)}</span><strong>${q.count || "?"}×</strong><span class="id">${esc(q.name || "—")}</span><span>${esc(q.inst || "")}</span></div>`).join("")}` : ""}
@@ -1580,12 +1590,14 @@ function wire(isAdmin){
   document.querySelectorAll(".day").forEach(b => b.onclick = e => {
     const r = e.target.closest("[data-run]"); if (r) return openRun(+r.dataset.run);
     const bk = e.target.closest("[data-book]"); if (bk) return openBooking(bk.dataset.book);
+    const hl = e.target.closest("[data-hol]"); if (hl) return openHoliday(hl.dataset.hol);
     const q = e.target.closest("[data-req]"); if (q) return openRequest(+q.dataset.req);
     S.selected = b.dataset.day; S.query = ""; render(); });
   document.querySelectorAll(".plane [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
   document.querySelectorAll(".plane [data-req]").forEach(b => b.onclick = () => openRequest(+b.dataset.req));
   const ap = $("#addproj"); if (ap) ap.onclick = () => openProject(null, S.selected);
   const ab = $("#addbook"); if (ab) ab.onclick = () => openBooking(null, S.selected);
+  const ah = $("#addhol"); if (ah) ah.onclick = () => openHoliday(null, S.selected);
   document.querySelectorAll(".bays [data-book]").forEach(el => el.onclick = () => openBooking(el.dataset.book));
   document.querySelectorAll(".bays [data-run]").forEach(el => el.onclick = () => openRun(+el.dataset.run));
   document.querySelectorAll(".bays [data-build]").forEach(el => el.onclick = () => { S.query = el.dataset.build; S.selected = null; render(); });
@@ -1603,6 +1615,30 @@ function wire(isAdmin){
   const al = $("#admlink"); if (al) al.onclick = () => S.viewer ? adminSwitch() : openSheets();
   const nb = $("#notice-x"); if (nb) nb.onclick = () => { S.notice = null; render(); };
   document.querySelectorAll("[data-allow]").forEach(b => b.onclick = () => reconnectExtra(b.dataset.allow));
+}
+/* Holidays and lab closures: no free slots, nothing suggested or put in a slot there, and the day is greyed out.
+   Kept with the notes under "holiday:all": [{ id, from, to, name }]. */
+const HOL = "holiday:all";
+const holidays = () => S.notes?.[HOL] || [];
+const holidayOn = k => holidays().find(h => h.from <= k && k <= (h.to || h.from));
+function openHoliday(id, day){
+  const dlg = $("#run"), h = id ? holidays().find(x => x.id === id) : null; if (id && !h) return;
+  const v = h || { from: day || dkey(new Date()), to: day || dkey(new Date()), name: "" };
+  if (!canNote()) { dlg.innerHTML = `<div class="dlg"><h2>${esc(v.name || "Holiday")}</h2><p class="when">${fmtDate(new Date(v.from + "T00:00"), { weekday: "long", month: "long", day: "numeric" })}${v.to && v.to !== v.from ? " – " + fmtDate(new Date(v.to + "T00:00"), { weekday: "long", month: "long", day: "numeric" }) : ""}</p><div class="actions"><button class="btn primary" id="h-close">Close</button></div></div>`; }
+  else dlg.innerHTML = `<form class="dlg" id="h-form"><h2>${h ? "Edit holiday" : "Add a holiday"}</h2>
+    <p class="note">The day is greyed out: no free slots, and nothing is suggested or put in a slot there. Runs already in the sheets still show.</p>
+    <div class="projform"><label for="h-name">Name</label><input id="h-name" name="name" maxlength="60" value="${esc(v.name)}" placeholder="e.g. Christmas, Lab closed">
+      <label for="h-from">Dates</label><span class="dates"><input id="h-from" name="from" type="date" required value="${v.from}"> to <input name="to" type="date" value="${v.to || v.from}" aria-label="Last day"></span></div>
+    <div class="actions">${h ? `<button type="button" class="btn" id="h-del" style="margin-right:auto;color:var(--danger)">Delete holiday</button>` : ""}<button type="button" class="btn" id="h-close">Cancel</button><button class="btn primary">${h ? "Save changes" : "Add holiday"}</button></div></form>`;
+  $("#h-close").onclick = () => dlg.close();
+  const f = $("#h-form");
+  const save = async fn => { try { await changeNotes(fn); S.notice = null; } catch (err) { S.notice = "Couldn't save the holiday: " + err.message + "."; } buildRuns(); dlg.close(); render(); };
+  if (f) f.onsubmit = e => { e.preventDefault(); let a = f.from.value, b = f.to.value || a; if (b < a) [a, b] = [b, a];
+    const x = { id: h?.id || b64url(crypto.getRandomValues(new Uint8Array(6))), from: a, to: b, name: f.name.value.trim(), at: Date.now() };
+    f.querySelector(".btn.primary").disabled = true; save(n => { n[HOL] = (n[HOL] || []).filter(o => o.id !== x.id).concat(x); }); };
+  const del = $("#h-del"); if (del) del.onclick = () => save(n => { n[HOL] = (n[HOL] || []).filter(o => o.id !== h.id); });
+  dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
 }
 /* Booked time: an instrument reserved for a block of time that isn't a cartridge run (maintenance, a demo,
    training, a service visit…). It takes up the time slots it covers, so they aren't counted as free and time
@@ -1799,6 +1835,8 @@ function wireSide(){
   document.querySelectorAll("#side [data-proj]").forEach(b => b.onclick = () => openProject(b.dataset.proj));
   document.querySelectorAll("#side [data-newproj]").forEach(b => b.onclick = () => openProject(null, b.dataset.newproj));
   document.querySelectorAll("#side [data-book]").forEach(b => b.onclick = () => openBooking(b.dataset.book));
+  document.querySelectorAll("#side [data-hol]").forEach(b => b.onclick = () => openHoliday(b.dataset.hol));
+  document.querySelectorAll("#side [data-newhol]").forEach(b => b.onclick = () => openHoliday(null, b.dataset.newhol));
   document.querySelectorAll("#side [data-newbook]").forEach(b => b.onclick = () => openBooking(null, b.dataset.newbook));
   const back = $("#back"); if (back) back.onclick = () => { S.selected = null; render(); };
 }
