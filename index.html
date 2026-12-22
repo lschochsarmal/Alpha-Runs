@@ -669,7 +669,7 @@ function buildRuns(){
     const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: f ? fillRow(r, f) : r, planned: !!r.planned && !r.actual, fromPlan: !!r.planned, key };
     if (f) { c.filled = f; if (r.start == null && f.start != null) { c.start = f.start; c.fillStart = true; } if (f.end != null) c.endM = f.end; }
     // no Start Time in the sheet: use the moment Volume Loaded was entered, if the dashboard saw it on the run's day
-    const cap = c.start == null && !r.planned ? S.starts?.[rowKey(r)] : null;
+    const cap = c.start == null && !r.planned && r.get("volume").trim() ? S.starts?.[rowKey(r)] : null;   // only while Volume Loaded is still filled in
     if (cap && +midnight(new Date(cap.to)) === +r.date) {
       const t = new Date(cap.to); c.start = t.getHours() * 60 + t.getMinutes(); c.capt = cap; c.captWide = cap.to - cap.from > 10 * 6e4;
     }
@@ -2124,6 +2124,8 @@ function detectStarts(){
     if (m1 <= st.mtime) continue;                                                       // same (or older) version
     const before = new Set(st.filled);
     for (const k of filled) if (!before.has(k) && !S.starts[k]) S.starts[k] = { from: st.mtime, to: m1 };
+    // Volume Loaded cleared again (typed by mistake, or in the wrong row): forget that start, so the real one is recorded later
+    const now = new Set(filled); for (const k of st.filled) if (!now.has(k) && S.starts[k] && k.startsWith(src + "|")) delete S.starts[k];
     S.capState[src] = { mtime: m1, filled }; changed = true;
   }
   if (changed) saveStarts();
