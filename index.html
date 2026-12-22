@@ -152,6 +152,9 @@ aside .todaynotes h3{font-size:16px}
 .sheetrow{display:flex;gap:14px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule-2);padding:12px 0}
 .sheetrow .st{font-size:12px;color:var(--teal);margin-top:2px} .sheetrow .note{margin:2px 0 0}
 .sheetrow .fresh{font-size:12px;color:var(--ink-2);margin-top:2px} .sheetrow .fresh.err{color:var(--danger)}
+.addedwrap{max-height:56vh;overflow:auto;margin-top:8px} table.added td{vertical-align:top;font-size:12px}
+table.added tr.orphan td{background:#FBF1EF} table.added .vals span{display:inline-block;margin:0 10px 2px 0} table.added .vals i{font-style:normal;color:var(--ink-3)}
+table.added select{margin-top:4px;border:1px solid var(--rule);border-radius:5px;padding:3px 5px;font-size:12px}
 .teamhead,.teamrow{display:grid;grid-template-columns:180px 1fr 36px;gap:8px;align-items:center}
 .teamhead{font-size:12px;color:var(--ink-2);margin:12px 0 4px} .teamrow{margin-top:6px}
 .teamrow input{border:1px solid var(--rule);border-radius:5px;padding:6px 8px;background:#fff;width:100%}
@@ -663,9 +666,9 @@ const slotColor = c => colorBy() === "organism" ? S.orgColors[c.org] : instOf(c.
 const orgChip = c => `<span class="org" style="--o:${S.orgColors[c.org]}">${esc(c.org)}</span>`;
 
 function buildRuns(){
-  const fills = Object.fromEntries(fillList().map(f => [f.key, f]));
-  S.runs = [...S.rows, ...planRows()].map(r => {
-    const key = runKey(r), f = fills[key];
+  const allRows = [...S.rows, ...planRows()], fillFor = attachFills(allRows);
+  S.runs = allRows.map(r => {
+    const key = runKey(r), f = fillFor.get(r);
     const c = { date: r.date, start: r.start, inst: instOf(r.inst)?.name || r.inst, row: f ? fillRow(r, f) : r, planned: !!r.planned && !r.actual, fromPlan: !!r.planned, key };
     if (f) { c.filled = f; if (r.start == null && f.start != null) { c.start = f.start; c.fillStart = true; } if (f.end != null) c.endM = f.end; }
     // no Start Time in the sheet: use the moment Volume Loaded was entered, if the dashboard saw it on the run's day
@@ -792,6 +795,34 @@ const FILL = "fill:all";
 const FILL_FIELDS = [["sampleId", "Sample ID"], ["sampleDesc", "Sample description"], ["species", "Organism"], ["operator", "Operator"],
   ["lot", "Cartridge lot"], ["volume", "Volume loaded"], ["qc", "QC status"]];   // older entries were saved by these keys
 const fillList = () => S.notes?.[FILL] || [];
+/* What a saved entry was attached to when it was saved (date, instrument, sample ID, FCC, slot), so it can find its run
+   again after the sheet changes (a sample ID or FCC added, the run moved from the plan to the tracking sheet…).
+   Older entries only have their key, which holds the same facts. */
+function fillSnap(f){
+  if (f.snap) return f.snap;
+  const p = String(f.key || "").split("|");
+  return p[0] === "p" ? { date: p[1], inst: p[2], slot: p[3], sid: p[4] || "" } : { date: p[1], inst: p[2], sid: p[3] || "", fcc: p[4] || "" };
+}
+// each saved entry goes to one run: its exact run if it's still there, otherwise the same sample (or FCC) on the same day and
+// instrument, otherwise (an entry saved on a plan row with no sample ID) the run in the same slot that day
+function attachFills(rows){
+  const out = new Map(), fills = fillList(), byKey = new Map(fills.map(f => [f.key, f])), used = new Set();
+  for (const r of rows) { const f = byKey.get(runKey(r)); if (f && !used.has(f)) { out.set(r, f); used.add(f); f.moved = false; } }
+  const chainEq = (a, b) => { const x = idChain(a), y = idChain(b); return x.length && y.length && (x.includes(y[0]) || y.includes(x[0])); };
+  for (const f of fills) {
+    if (used.has(f)) continue;
+    const sn = fillSnap(f), sids = [sn.sid, f.cols?.["Sample ID"], f.sampleId].filter(x => looseText(x));
+    const day = rows.filter(r => dkey(r.date) === sn.date && canon(r.inst) === canon(sn.inst)).sort((a, b) => (a.start ?? 1e4) - (b.start ?? 1e4) || a.r - b.r);
+    const cands = day.filter(r => !out.has(r));
+    let pick = sids.length ? cands.find(r => sids.some(x => chainEq(x, r.get("sampleId") || r.target))) : null;
+    if (!pick && looseText(sn.fcc)) pick = cands.find(r => looseText(r.get("fcc")) === looseText(sn.fcc));
+    if (!pick && !sids.length && sn.slot && day[+sn.slot - 1] && !out.has(day[+sn.slot - 1])) pick = day[+sn.slot - 1];
+    f.moved = !!pick;
+    if (pick) { out.set(pick, f); used.add(f); }
+  }
+  S.fillOrphans = fills.filter(f => !used.has(f));
+  return out;
+}
 const runKey = r => r.planned ? `p|${dkey(r.date)}|${r.inst}|${r.slot ?? ""}|${looseText(r.target) || "#" + r.r}` : rowKey(r);
 // the columns of the sheet a run comes from (tracking sheet, or the liquid handler sheet)
 const sheetHeaders = r => (viewOf(r.inst) === "lh" && S.lhData ? (S.lhData.values?.[0] || []) : S.headers || []).map(h => String(h ?? "").trim()).filter(Boolean);
@@ -915,8 +946,45 @@ function adminLink(){
 const adminTabs = active => `<div class="tabs" role="tablist" style="margin-top:0">
   <button role="tab" data-atab="sheets" aria-selected="${active === "sheets"}">Sheets</button>
   <button role="tab" data-atab="teams" aria-selected="${active === "teams"}">Teams</button>
+  <button role="tab" data-atab="added" aria-selected="${active === "added"}">Added details${S.fillOrphans?.length ? ` <b style="color:var(--danger)">(${S.fillOrphans.length})</b>` : ""}</button>
   <button role="tab" data-atab="share" aria-selected="${active === "share"}">Share with team</button></div>`;
-function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.onclick = () => b.dataset.atab === "share" ? openShare() : b.dataset.atab === "teams" ? openTeams() : openSheets()); }
+function wireAdminTabs(dlg){ dlg.querySelectorAll("[data-atab]").forEach(b => b.onclick = () => b.dataset.atab === "share" ? openShare() : b.dataset.atab === "teams" ? openTeams() : b.dataset.atab === "added" ? openAdded() : openSheets()); }
+/* Everything filled in on the dashboard, kept even when the sheet changes: which run each entry is on now, any that
+   lost their run (attach them again), and a CSV download as a backup. */
+function openAdded(){
+  const dlg = $("#admin"), list = fillList().slice().sort((a, b) => fillSnap(b).date.localeCompare(fillSnap(a).date));
+  const runOf = f => S.runs.find(c => c.filled === f);
+  const vals = f => [...Object.entries(f.cols || {}), ...(f.species ? [["Organism", f.species]] : []), ...(f.start != null ? [["Start", fmtTime(f.start)]] : []), ...(f.end != null ? [["End", fmtTime(f.end % 1440)]] : []),
+    ...FILL_FIELDS.filter(([k]) => f[k] && k !== "species").map(([k, h]) => [h, f[k]])];
+  const row = f => { const c = runOf(f), sn = fillSnap(f), d = new Date(sn.date + "T00:00");
+    const opts = c ? "" : S.runs.filter(x => !x.req && dkey(x.date) === sn.date && !x.filled).map(x => `<option value="${x.id}">${esc(shortName(x.inst))} ${x.start != null ? fmtTime(x.start) : ""} ${esc(x.row.get("sampleId") || (x.fromPlan ? "plan row" : "—"))}</option>`).join("");
+    return `<tr class="${c ? "" : "orphan"}"><td>${fmtDate(d, { month: "short", day: "numeric" })}</td><td>${esc(shortName(sn.inst || ""))}</td>
+      <td>${c ? `<button class="linkish" data-openrun="${c.id}">${esc(c.row.get("sampleId") || "run")}</button>${f.moved ? ` <span class="hint">(found again after the sheet changed)</span>` : ""}` : `<b class="warn">No run found</b>${opts ? `<br><select data-reattach="${esc(f.key)}"><option value="">Attach to…</option>${opts}</select>` : ""}`}</td>
+      <td class="vals">${vals(f).map(([h, v]) => `<span><i>${esc(h)}</i> ${esc(v)}${c && sheetHas(c.row.raw || c.row, h) ? ` <span class="hint">(sheet now has ${esc((c.row.raw || c.row).all.find(([x]) => x === h)?.[1])})</span>` : ""}</span>`).join("")}</td></tr>`; };
+  dlg.innerHTML = `<div class="dlg">${adminTabs("added")}
+    <p class="note">Everything typed into <b>Fill in missing details</b>. It's never deleted when the sheets change: if a run's row changes (a sample ID or FCC added, moved from the plan to the tracking sheet), its details find the run again by date, instrument and sample. Where the sheet now has its own value, the sheet's is used, and yours is still kept here.</p>
+    ${S.fillOrphans?.length ? `<div class="error" style="margin:8px 0">${S.fillOrphans.length} saved entr${S.fillOrphans.length > 1 ? "ies have" : "y has"} no matching run right now. Pick the run below to attach ${S.fillOrphans.length > 1 ? "them" : "it"} again.</div>` : ""}
+    ${list.length ? `<div class="addedwrap"><table class="carts added"><thead><tr><th>Day</th><th></th><th>Run</th><th>Saved details</th></tr></thead><tbody>${list.map(row).join("")}</tbody></table></div>` : `<div class="empty">Nothing added on the dashboard yet.</div>`}
+    <div class="actions"><span class="msg" id="m6"></span>${list.length ? `<button class="btn" id="added-csv">Download as CSV</button>` : ""}<button class="btn primary" data-close>Close</button></div></div>`;
+  dlg.querySelector("[data-close]").onclick = () => dlg.close();
+  wireAdminTabs(dlg);
+  dlg.querySelectorAll("[data-openrun]").forEach(b => b.onclick = () => { dlg.close(); openRun(+b.dataset.openrun); });
+  dlg.querySelectorAll("[data-reattach]").forEach(sel => sel.onchange = async () => {
+    const c = S.runs[+sel.value]; if (!c) return; const key = sel.dataset.reattach, r = c.row.raw || c.row; msg("m6", "Saving…", true);
+    try { await changeNotes(n => { const f = (n[FILL] || []).find(o => o.key === key); if (!f) return; f.key = c.key;
+        f.snap = { date: dkey(c.date), inst: c.inst, sid: r.get("sampleId") || r.target || "", fcc: r.get("fcc") || "", slot: r.slot ?? "", src: c.fromPlan ? "plan" : "tracking" }; });
+      buildRuns(); render(); openAdded(); } catch (err) { msg("m6", "Couldn't save: " + err.message + "."); }
+  });
+  const csv = $("#added-csv"); if (csv) csv.onclick = () => {
+    const heads = [...new Set(list.flatMap(f => vals(f).map(([h]) => h)))], q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = [["Date", "Instrument", "Run sample ID", "Saved", ...heads].map(q).join(","),
+      ...list.map(f => { const sn = fillSnap(f), c = runOf(f), m = Object.fromEntries(vals(f));
+        return [sn.date, sn.inst, c ? c.row.get("sampleId") : "(no run found)", f.at ? new Date(f.at).toLocaleString() : "", ...heads.map(h => m[h] ?? "")].map(q).join(","); })];
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
+    a.download = `dashboard-added-details-${dkey(new Date())}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  if (!dlg.open) dlg.showModal();
+}
 // teams that request time as a group: who's in each, so their runs count toward the team's requests
 function openTeams(){
   const dlg = $("#admin"), list = teams(), row = t => `<div class="teamrow"><input data-k="name" value="${esc(t.name)}" placeholder="Team (as it's written in the request form)" aria-label="Team name">
@@ -1206,7 +1274,7 @@ function openFill(c){
   };
   fm.onsubmit = async e => {
     e.preventDefault();
-    const x = { key, at: Date.now(), cols: {} };
+    const x = { key, at: Date.now(), cols: {}, snap: { date: dkey(c.date), inst: c.inst, sid: r.get("sampleId") || r.target || "", fcc: r.get("fcc") || "", slot: r.slot ?? "", src: c.fromPlan ? "plan" : "tracking" } };
     for (const el of inputs()) {
       const h = el.dataset.col, v = el.value.trim(); if (!v) continue;
       if (h === "End time") x.end = excelMinutes(v);
