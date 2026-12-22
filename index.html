@@ -1076,7 +1076,7 @@ function stockCard(){
 
 function calendar(){
   const m = S.month, today = midnight(new Date()), now = new Date();
-  const start = addDays(m, -((m.getDay() + 6) % 7));
+  const start = addDays(m, -m.getDay());
   const last = new Date(m.getFullYear(), m.getMonth() + 1, 0);
   const weeks = Math.ceil(((last - start) / DAY + 1) / 7);
   let cells = "", W = { lanes: [] };
@@ -1115,7 +1115,7 @@ function calendar(){
       </div>
       ${colorBy() === "organism" ? `<div class="legend orgs">${orgLegend(m)}</div>` : ""}
     </div>
-    <div class="cal"><div class="dow">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => `<div>${d}</div>`).join("")}</div>
+    <div class="cal"><div class="dow">${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(d => `<div>${d}</div>`).join("")}</div>
     <div class="grid">${cells}</div></div>`;
 }
 
